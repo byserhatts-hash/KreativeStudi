@@ -246,7 +246,7 @@ function drawObject(target, object) {
   const layer = getLayer(object.layerId);
   if (layer?.visible === false) return;
   target.save();
-  target.globalAlpha = (object.opacity ?? layer?.opacity ?? 1);
+  target.globalAlpha = clamp((object.opacity ?? 1) * (layer?.opacity ?? 1), 0, 1);
   target.lineCap = "round";
   target.lineJoin = "round";
   const bounds = objBounds(object);
@@ -1601,6 +1601,8 @@ function setZoom(zoom) {
 }
 $("zoom-select").onchange = () => setZoom(Number($("zoom-select").value) / 100);
 $("fit-btn").onclick = () => setZoom(Math.min(1, (scroll.clientWidth - 70) / state.page.w));
+if ($("zoom-out")) $("zoom-out").onclick = () => setZoom(state.zoom - 0.25);
+if ($("zoom-in")) $("zoom-in").onclick = () => setZoom(state.zoom + 0.25);
 
 const formats = {
   A0: [841, 1189], A1: [594, 841], A2: [420, 594],
@@ -2386,9 +2388,3 @@ function init() {
 }
 
 init();
-
-Diff line change
-$("zoom-select").onchange = () => setZoom(Number($("zoom-select").value) / 100);
-$("fit-btn").onclick = () => setZoom(Math.min(1, (scroll.clientWidth - 70) / state.page.w));
-$("zoom-out").onclick = () => setZoom(state.zoom - 0.25);
-$("zoom-in").onclick = () => setZoom(state.zoom + 0.25);
