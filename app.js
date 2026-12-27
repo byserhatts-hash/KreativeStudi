@@ -2386,3 +2386,9 @@ function init() {
 }
 
 init();
+
+Diff line change
+$("zoom-select").onchange = () => setZoom(Number($("zoom-select").value) / 100);
+$("fit-btn").onclick = () => setZoom(Math.min(1, (scroll.clientWidth - 70) / state.page.w));
+$("zoom-out").onclick = () => setZoom(state.zoom - 0.25);
+$("zoom-in").onclick = () => setZoom(state.zoom + 0.25);
