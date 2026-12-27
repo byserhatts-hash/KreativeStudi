@@ -588,3 +588,6 @@ input[type="range"] {
   border: 0;
 }
 
+{
+  "function": "() => ({zoomOut:!!document.querySelector('#zoom-out'),zoomIn:!!document.querySelector('#zoom-in'),html:document.documentElement.innerHTML.includes('zoom-out'),script:document.querySelector('script[src]')?.src})"
+}
