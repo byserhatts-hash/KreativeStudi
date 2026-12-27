@@ -63,6 +63,35 @@ if (!css.trim() || !js.trim()) {
 }
 
 console.log(`Static checks passed: ${ids.length} eindeutige IDs, lokale Ressourcen und Kernfunktionen vorhanden.`);
+if (missingIds.length) {
+  throw new Error(`JavaScript referenziert fehlende HTML-IDs: ${missingIds.join(", ")}`);
+}
+
+const functionNames = [...js.matchAll(/\bfunction\s+([\w$]+)\s*\(/g)].map(([, name]) => name);
+const duplicateFunctions = functionNames.filter((name, index) => functionNames.indexOf(name) !== index);
+if (duplicateFunctions.length) {
+  throw new Error(`Doppelte Funktionsdefinitionen: ${[...new Set(duplicateFunctions)].join(", ")}`);
+}
+
+for (const required of [
+  "function validateProjectData",
+  "function saveProject",
+  "function doExport",
+  "function switchPage",
+  "function undo",
+  "function redo"
+]) {
+  if (!js.includes(required)) throw new Error(`Erforderliche Funktion fehlt: ${required}`);
+}
+
+if (!packageJson.scripts?.test || !packageJson.scripts?.["check:syntax"]) {
+  throw new Error("npm-Test- und Syntaxprüfungen sind nicht konfiguriert.");
+}
+if (!css.trim() || !js.trim()) {
+  throw new Error("CSS oder JavaScript ist leer.");
+}
+
+console.log(`Static checks passed: ${ids.length} eindeutige IDs, lokale Ressourcen und Kernfunktionen vorhanden.`);
 };
 
 const imageCache = new Map();
