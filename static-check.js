@@ -291,4 +291,18 @@ if (!css.trim() || !js.trim()) {
 
 console.log(`Static checks passed: ${ids.length} eindeutige IDs, lokale Ressourcen und Kernfunktionen vorhanden.`);
 
+$ cd /root/KreativeStudio-Pro && npm test && git diff --check
+
+> kreativestudio-professional@1.0.0 test
+> npm run check:syntax && npm run check:static
+
+
+> kreativestudio-professional@1.0.0 check:syntax
+> node --check app.js
+
+
+> kreativestudio-professional@1.0.0 check:static
+> node static-check.js
+
+Static checks passed: 77 eindeutige IDs, lokale Ressourcen und Kernfunktionen vorhanden.
 
