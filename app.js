@@ -153,14 +153,84 @@ $("fit-btn").onclick=()=>{const avail=scroll.clientWidth-70;setZoom(Math.min(1,a
 function commitCurrentPage(){state.pages[state.pageIndex]={...clone(state.page),objects:clone(state.objects)};}
 function switchPage(index){if(index<0||index>=state.pages.length)return;commitCurrentPage();state.pageIndex=index;const pg=state.pages[index];state.page={name:pg.name,w:pg.w,h:pg.h,mmW:pg.mmW,mmH:pg.mmH,bg:pg.bg||"#ffffff",bleed:pg.bleed||0};state.objects=clone(pg.objects||[]);state.selected=null;resizeCanvas();render();renderLayers();showProperties();scheduleSave();}
 $("add-page").onclick=()=>{commitCurrentPage();const pg={name:state.page.name,w:state.page.w,h:state.page.h,mmW:state.page.mmW,mmH:state.page.mmH,bg:"#ffffff",bleed:state.page.bleed,objects:[]};state.pages.push(pg);switchPage(state.pages.length-1);toast("Neue Seite erstellt.");};
-function saveProject(){commitCurrentPage();const data={version:1,name:$("project-name").value,page:state.page,pages:state.pages,pageIndex:state.pageIndex,objects:state.objects};const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});download(blob,(data.name||"kreativestudio")+".kreativestudio");markSaved();}
-function download(blob,name){const a=document.createElement("a");const url=URL.createObjectURL(blob);a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function saveProject(){
+ try{
+  commitCurrentPage();
+  const data={version:1,name:$("project-name").value,page:state.page,pages:state.pages,pageIndex:state.pageIndex,objects:state.objects};
+  const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
+  download(blob,exportFilename("kreativestudio"));
+  markSaved();
+ }catch(error){
+  console.error("KreativeStudio-Projektdownload fehlgeschlagen:",error);
+  toast(`Speichern fehlgeschlagen: ${error.message||"Unbekannter Fehler"}`);
+ }
+}
+function exportFilename(extension){
+ const name=$("project-name").value.trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g,"_").replace(/[. ]+$/,"").replace(/^\.+/,"")||"design";
+ return `${name}.${extension}`;
+}
+function pageDimensionsMm(){
+ const width=Number(state.page.mmW),height=Number(state.page.mmH);
+ return {
+  width:Number.isFinite(width)&&width>0&&width<=3000?width:state.page.w*25.4/96,
+  height:Number.isFinite(height)&&height>0&&height<=3000?height:state.page.h*25.4/96
+ };
+}
+function download(blob,name){
+ if(!(blob instanceof Blob)||blob.size===0)throw new Error("Die Exportdatei ist leer oder konnte nicht erstellt werden.");
+ const url=URL.createObjectURL(blob),link=document.createElement("a");
+ link.href=url;link.download=name;link.hidden=true;
+ try{
+  document.body.append(link);
+  link.click();
+ }catch(error){
+  URL.revokeObjectURL(url);
+  throw new Error(`Dateidownload konnte nicht gestartet werden: ${error.message}`);
+ }finally{
+  link.remove();
+ }
+ setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
 $("save-btn").onclick=()=>{commitCurrentPage();try{localStorage.setItem("kreativestudio-project",JSON.stringify({version:3,name:$("project-name").value,page:state.page,pages:state.pages,pageIndex:state.pageIndex,objects:state.objects}));}catch(err){toast("Browser-Speicher nicht verfügbar oder voll. Projektdatei wird heruntergeladen.");}saveProject();};
-function exportImage(type){const mime={"png":"image/png","jpg":"image/jpeg","webp":"image/webp"}[type];const c=document.createElement("canvas");c.width=canvas.width;c.height=canvas.height;const x=c.getContext("2d");x.fillStyle=state.page.bg;x.fillRect(0,0,c.width,c.height);state.objects.forEach(o=>drawObject(x,o));c.toBlob(b=>download(b,`${$("project-name").value||"design"}.${type}`),mime,.94);}
+async function createExportCanvas(){
+ const output=document.createElement("canvas");
+ output.width=state.page.w;output.height=state.page.h;
+ const outputContext=output.getContext("2d");
+ if(!outputContext)throw new Error("Der Browser konnte die Export-Zeichenfläche nicht erstellen.");
+ const images=state.objects.filter(object=>object.visible!==false&&object.type==="image"&&object.src);
+ await Promise.all(images.map(async object=>{
+  let image=imageCache.get(object.id);
+  if(!image){
+   image=new Image();
+   image.src=object.src;
+   imageCache.set(object.id,image);
+  }
+  try{await image.decode();}
+  catch(error){imageCache.delete(object.id);throw new Error(`Bild „${object.name||"ohne Namen"}“ konnte nicht geladen werden: ${error.message}`);}
+ }));
+ outputContext.fillStyle=state.page.bg;
+ outputContext.fillRect(0,0,output.width,output.height);
+ state.objects.forEach(object=>drawObject(outputContext,object));
+ return output;
+}
+async function exportImage(type){
+ const mime={"png":"image/png","jpg":"image/jpeg","webp":"image/webp"}[type];
+ if(!mime)throw new Error("Dieses Bildformat wird nicht unterstützt.");
+ const output=await createExportCanvas();
+ const blob=await new Promise((resolve,reject)=>{
+  try{
+   output.toBlob(result=>result?resolve(result):reject(new Error("Der Browser konnte das Bild nicht codieren.")),mime,type==="png"?undefined:.94);
+  }catch(error){reject(error);}
+ });
+ if(blob.type!==mime)throw new Error(`Der Browser unterstützt den ${type.toUpperCase()}-Export nicht.`);
+ download(blob,exportFilename(type));
+ toast(`${type.toUpperCase()}-Export heruntergeladen (${output.width} × ${output.height} px).`);
+}
 function exportSVG(){
  const attr=value=>escapeXML(value??"");
+ const dimensions=pageDimensionsMm();
  const out=[
-  `<svg xmlns="http://www.w3.org/2000/svg" width="${attr(state.page.mmW)}mm" height="${attr(state.page.mmH)}mm" viewBox="0 0 ${canvas.width} ${canvas.height}">`,
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${attr(dimensions.width)}mm" height="${attr(dimensions.height)}mm" viewBox="0 0 ${canvas.width} ${canvas.height}">`,
   `<rect width="100%" height="100%" fill="${attr(state.page.bg)}"/>`
  ];
  state.objects.forEach(o=>{
@@ -174,12 +244,80 @@ function exportSVG(){
  download(new Blob([out.join("")],{type:"image/svg+xml"}),"design.svg");
 }
 function escapeXML(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));}
-function exportPDF(){const w=window.open("","_blank");if(!w){toast("Pop-up blockiert. Bitte Pop-ups erlauben.");return;}const data=canvas.toDataURL("image/png");w.document.write(`<html><head><title>Druck / PDF</title><style>@page{size:${state.page.mmW}mm ${state.page.mmH}mm;margin:0}html,body{margin:0}img{width:100%;height:100%;object-fit:fill;display:block}</style></head><body><img src="${data}" onload="setTimeout(()=>window.print(),300)"></body></html>`);w.document.close();}
+async function exportPDF(){
+ const output=await createExportCanvas();
+ const jpeg=await new Promise((resolve,reject)=>{
+  try{
+   output.toBlob(blob=>blob?resolve(blob):reject(new Error("Der Browser konnte das PDF-Bild nicht codieren.")),"image/jpeg",.98);
+  }catch(error){reject(error);}
+ });
+ if(jpeg.type!=="image/jpeg")throw new Error("Der Browser unterstützt die Bildcodierung für den PDF-Export nicht.");
+ const dimensions=pageDimensionsMm();
+ const pageWidth=dimensions.width*72/25.4,pageHeight=dimensions.height*72/25.4;
+ const pdf=await createImagePdf(jpeg,output.width,output.height,pageWidth,pageHeight);
+ download(pdf,exportFilename("pdf"));
+ toast(`PDF heruntergeladen (${output.width} × ${output.height} px).`);
+}
+async function createImagePdf(jpeg,width,height,pageWidth,pageHeight){
+ const imageBytes=new Uint8Array(await jpeg.arrayBuffer());
+ const encoder=new TextEncoder();
+ const encode=text=>encoder.encode(text);
+ const concat=parts=>{
+  const size=parts.reduce((total,part)=>total+part.length,0);
+  const bytes=new Uint8Array(size);
+  let offset=0;
+  parts.forEach(part=>{bytes.set(part,offset);offset+=part.length;});
+  return bytes;
+ };
+ const content=encode(`q\n${pageWidth.toFixed(3)} 0 0 ${pageHeight.toFixed(3)} 0 0 cm\n/Im0 Do\nQ`);
+ const imageObject=concat([
+  encode(`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${imageBytes.length} >>\nstream\n`),
+  imageBytes,
+  encode("\nendstream")
+ ]);
+ const contentObject=concat([
+  encode(`<< /Length ${content.length} >>\nstream\n`),
+  content,
+  encode("\nendstream")
+ ]);
+ const objects=[
+  encode("<< /Type /Catalog /Pages 2 0 R >>"),
+  encode("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+  encode(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth.toFixed(3)} ${pageHeight.toFixed(3)}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`),
+  imageObject,
+  contentObject
+ ];
+ const chunks=[encode("%PDF-1.4\n")],offsets=[0];
+ let byteOffset=chunks[0].length;
+ objects.forEach((object,index)=>{
+  offsets.push(byteOffset);
+  const prefix=encode(`${index+1} 0 obj\n`),suffix=encode("\nendobj\n");
+  chunks.push(prefix,object,suffix);
+  byteOffset+=prefix.length+object.length+suffix.length;
+ });
+ const xrefOffset=byteOffset;
+ const xref=`xref\n0 ${objects.length+1}\n0000000000 65535 f \n${offsets.slice(1).map(offset=>`${String(offset).padStart(10,"0")} 00000 n \n`).join("")}`;
+ chunks.push(encode(`${xref}trailer\n<< /Size ${objects.length+1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`));
+ return new Blob(chunks,{type:"application/pdf"});
+}
 function exportHTML(){const html=`<!doctype html><meta charset="utf-8"><title>${escapeXML($("project-name").value)}</title><img style="max-width:100%;height:auto" src="${canvas.toDataURL("image/png")}">`;download(new Blob([html],{type:"text/html"}),"design.html");}
 function exportTXT(){download(new Blob([state.objects.filter(o=>o.type==="text").map(o=>o.text).join("\n\n")],{type:"text/plain;charset=utf-8"}),"design.txt");}
 function exportRTF(){const txt=state.objects.filter(o=>o.type==="text").map(o=>o.text).join("\n\n").replace(/[\\{}]/g,"\\$&").replace(/\n/g,"\\par ");download(new Blob([`{\\rtf1\\ansi\\deff0 ${txt}}`],{type:"application/rtf"}),"design.rtf");}
-function doExport(v){if(v==="png"||v==="jpg"||v==="webp")exportImage(v);if(v==="svg")exportSVG();if(v==="pdf")exportPDF();if(v==="html")exportHTML();if(v==="txt")exportTXT();if(v==="rtf")exportRTF();}
-$("export-top").onclick=()=>{const menu=[["PNG-Bild","png"],["JPG-Bild","jpg"],["WebP-Bild","webp"],["SVG-Datei","svg"],["PDF / Drucken","pdf"],["HTML-Datei","html"],["Reiner Text","txt"],["RTF für Pages","rtf"]];showMenu(menu.map(([t,v])=>({label:t,run:()=>doExport(v)})));};
+async function doExport(format){
+ try{
+  if(["png","jpg","webp"].includes(format))await exportImage(format);
+  else if(format==="svg")exportSVG();
+  else if(format==="pdf")await exportPDF();
+  else if(format==="html")exportHTML();
+  else if(format==="txt")exportTXT();
+  else if(format==="rtf")exportRTF();
+  else throw new Error(`Unbekanntes Exportformat: ${format}`);
+ }catch(error){
+  console.error("KreativeStudio-Export fehlgeschlagen:",error);
+  toast(`Export fehlgeschlagen: ${error.message||"Unbekannter Fehler"}`);
+ }
+}
+$("export-top").onclick=()=>{const menu=[["PNG-Bild","png"],["JPG-Bild","jpg"],["WebP-Bild","webp"],["SVG-Datei","svg"],["PDF-Datei","pdf"],["HTML-Datei","html"],["Reiner Text","txt"],["RTF für Pages","rtf"]];showMenu(menu.map(([t,v])=>({label:t,run:()=>doExport(v)})));};
 function showMenu(items){const p=$("menu-popover");p.innerHTML="";items.forEach(it=>{const b=document.createElement("button");b.textContent=it.label;b.onclick=()=>{p.classList.add("hidden");it.run();};p.append(b);});p.classList.remove("hidden");}
 const menuItems={file:[["Neues Design","new"],["Projekt öffnen…","open"],["Projekt speichern","save"],["Bild importieren","image"],["Exportieren…","export"],["Seitenübersicht","pages"]],edit:[["Rückgängig","undo"],["Wiederholen","redo"],["Duplizieren","duplicate"],["Löschen","delete"]],object:[["Nach vorn","up"],["Nach hinten","down"],["Textfeld hinzufügen","text"],["Rechteck hinzufügen","rect"],["Ellipse hinzufügen","ellipse"]],view:[["Raster ein/aus","grid"],["Hilfslinien ein/aus","guides"],["Ans Seite anpassen","fit"]]};
 document.querySelectorAll("[data-menu]").forEach(b=>b.onclick=()=>{const key=b.dataset.menu;showMenu(menuItems[key].map(([label,action])=>({label,run:()=>menuAction(action)})));});
