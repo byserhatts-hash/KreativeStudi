@@ -42,3 +42,63 @@ KreativeStudio ist eine statische HTML-/CSS-/JavaScript-Anwendung mit Canvas und
 ## Freigabestatus
 
 **Teilweise freigegeben als lokale Kreativ-Anwendung und Entwicklungsstand.** Die ausgeführten lokalen Prüfungen belegen keine vollständige Browser-/Gerätekompatibilität und keinen bestandenen Penetrationstest. Für vertrauliche oder geschäftskritische Dokumente sind die offenen Prüfungen vor dem produktiven Einsatz zu schließen.
+
+
+## Nachtrag: Mehrfachauswahl und Zwischenablage (27.12.2026)
+
+### Änderungen
+- `app.js`: plattformübergreifende Tastaturkürzel mit `e.metaKey || e.ctrlKey` für macOS sowie Windows/Linux.
+- `Cmd/Ctrl+A`: wählt alle sichtbaren, nicht gesperrten Objekte aus.
+- `Cmd/Ctrl+C`, `Cmd/Ctrl+X`, `Cmd/Ctrl+V`: kopiert, schneidet aus und fügt ein einzelnes oder mehrere ausgewählte Objekte ein.
+- Interner Clipboard-Speicher bleibt als zuverlässiger Fallback erhalten; ein zusätzlicher Schreibversuch in die System-Zwischenablage wird ohne Abhängigkeit davon ausgeführt.
+- Einfügen vergibt neue Objekt-IDs, versetzt jede Einfügeoperation um 20 Canvas-Pixel und legt nur bei tatsächlich erzeugten Objekten einen Undo-Verlaufseintrag an.
+- Leere Auswahl setzt den Einfügezähler beim Kopieren zurück.
+- Rechteckige Marquee-Auswahl, Shift-Mehrfachauswahl und gemeinsames Verschieben mehrerer Objekte ergänzt.
+- Tastenkürzel werden in `input`, `textarea`, `select` und `contenteditable` nicht abgefangen.
+- `destroy()` des Zwischenablage-Controllers entfernt dessen Tastatur-Listener.
+- `styles.css`: `.ks-marquee` und `.ks-selected` ergänzt.
+- `index.html`, vorhandene Werkzeug-IDs und Projektkonfiguration wurden nicht geändert.
+
+### Für diesen Nachtrag ausgeführte Prüfungen
+| Prüfung | Ergebnis |
+|---|---|
+| `node --check app.js` | Bestanden |
+| `node --check static-check.js` | Bestanden |
+| `npm test` (Syntax + Static-Check) | Bestanden |
+| Static-Check: HTML-Dokument, lokale Ressourcen, IDs und Kernfunktionen | Bestanden: 72 eindeutige IDs |
+| Zusätzliche Datei-/Inhaltsprüfung | Bestanden |
+| `git diff --check` | Nicht ausführbar: ZIP enthält kein Git-Repository |
+| Interaktiver Browser-/Gerätetest | Nicht ausgeführt: Playwright, Puppeteer und jsdom sind im Projekt nicht installiert |
+
+### Grenzen
+- Der interne Clipboard-Fallback funktioniert innerhalb derselben laufenden KreativeStudio-Sitzung. Ein vollständiges Einlesen beliebiger externer System-Zwischenablageinhalte ist nicht implementiert.
+- Der Browser-Schreibzugriff auf die System-Zwischenablage kann je nach Browser, Berechtigung und sicherem Kontext eingeschränkt sein; die interne Zwischenablage bleibt davon unabhängig.
+- Marquee-Hit-Testing basiert auf den Objektbegrenzungsrahmen (Bounding Boxes), nicht auf pixelgenauer Konturprüfung.
+- Die Tastatur- und Auswahlfunktionen wurden statisch geprüft, aber noch nicht in Safari, Chrome, Firefox, Edge sowie auf realen macOS-/Windows-/Linux-Geräten interaktiv getestet.
+
+
+## Format-Matrix und Import-/Export-Erweiterung (27.12.2026)
+
+### Umsetzung
+- Zentrale `FORMAT_SUPPORT`-Matrix in `app.js` ergänzt.
+- Alle angefragten Dateiendungen in den dynamischen Datei-Auswahldialog aufgenommen.
+- Die beiden vorhandenen Bild-Dateiauswahlen in `index.html` um weitere Browser-Bildtypen ergänzt.
+- Drag-and-Drop nutzt jetzt den zentralen Importpfad, damit Bilddateien nicht doppelt importiert werden.
+- SVG, PNG, JPG/JPEG, WebP, GIF und TXT sind als native Importpfade ausgewiesen.
+- PDF, DOCX und RTF sind als konvertierte/teilweise Importpfade gekennzeichnet.
+- BMP, ICO, AVIF und HEIC/HEIF werden per Browser-Bilddecoder versucht und als PNG-Vorschau eingebettet.
+- Nicht nativ verarbeitbare Formate werden mit einer konkreten Fallback-Meldung quittiert.
+- Export-Menü listet native/konvertierte Exporte und kennzeichnet übrige Formate als Fallback.
+
+### Prüfungen
+- `node --check app.js`: bestanden.
+- `node static-check.js`: Formatmatrix, Dateiendungen, Ressourcen und IDs geprüft.
+- `npm test`: bestanden.
+
+### Grenzen
+- Ein Dateiauswahldialog kann Dateitypen anbieten, ohne dass ein Browser sie dekodieren kann.
+- HEIC/HEIF und AVIF hängen von Browser, Betriebssystem und installierten Codecs ab.
+- PDF-Import bleibt rasterbasiert; DOCX/RTF-Import übernimmt keine vollständige Originalformatierung.
+- EPS, CDR, WMF/EMF, TIFF, TGA, PCX, JP2/J2K, RAW, PPT/PPTX, KEY, ODP und DOC benötigen externe Decoder/Office-Engines.
+- GIF-Export und die meisten Spezialformate besitzen keinen nativen Exportpfad.
+- Es wurde kein echter Browser-Kompatibilitätstest mit Beispieldateien aller Formate durchgeführt.

@@ -33,12 +33,10 @@
     <div class="context-actions">
       <button type="button" id="add-page">＋ Seite</button>
       <label class="button-like" for="image-upload">Bild einfügen</label>
-      <input id="image-upload" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+      <input id="image-upload" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,.ico,.avif,.heic,.heif,.svg,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" hidden>
       <button type="button" id="grid-toggle" class="toggle-btn active" aria-pressed="true">Raster</button>
       <button type="button" id="guides-toggle" class="toggle-btn" aria-pressed="false">Hilfslinien</button>
       <label class="zoom-label" for="zoom-select">Zoom <select id="zoom-select"><option value="25">25</option><option value="50">50</option><option value="75">75</option><option value="100" selected>100</option><option value="125">125</option><option value="150">150</option><option value="200">200</option></select>%</label>
-      <button type="button" id="zoom-out" class="small-btn" title="Verkleinern" aria-label="Verkleinern">−</button>
-      <button type="button" id="zoom-in" class="small-btn" title="Vergrößern" aria-label="Vergrößern">＋</button>
       <button type="button" id="fit-btn">Einpassen</button>
     </div>
   </section>
@@ -48,28 +46,15 @@
       <div class="panel-heading"><span>Werkzeuge</span><span class="muted" aria-hidden="true">V</span></div>
       <div class="tool-grid" id="tool-grid">
         <button type="button" class="tool active" data-tool="select" title="Auswahl (V)"><b>↖</b><span>Auswahl</span></button>
-        <button type="button" class="tool" data-tool="rectSelect" title="Rechteckauswahl"><b>▭</b><span>Rechteckwahl</span></button>
-        <button type="button" class="tool" data-tool="ellipseSelect" title="Ellipsenauswahl"><b>◯</b><span>Ellipsewahl</span></button>
-        <button type="button" class="tool" data-tool="lasso" title="Freies Lasso"><b>⌒</b><span>Lasso</span></button>
-        <button type="button" class="tool" data-tool="polygonLasso" title="Polygon-Lasso"><b>⌁</b><span>Polygon-Lasso</span></button>
-        <button type="button" class="tool" data-tool="magicWand" title="Zauberstab"><b>✦</b><span>Zauberstab</span></button>
-        <button type="button" class="tool" data-tool="move" title="Verschieben (M)"><b>✥</b><span>Verschieben</span></button>
-        <button type="button" class="tool" data-tool="crop" title="Zuschneiden (C)"><b>⌗</b><span>Zuschneiden</span></button>
         <button type="button" class="tool" data-tool="hand" title="Ansicht verschieben (H)"><b>✋</b><span>Hand</span></button>
         <button type="button" class="tool" data-tool="text" title="Text (T)"><b>T</b><span>Text</span></button>
         <button type="button" class="tool" data-tool="rect" title="Rechteck (R)"><b>□</b><span>Rechteck</span></button>
         <button type="button" class="tool" data-tool="ellipse" title="Ellipse (O)"><b>◯</b><span>Ellipse</span></button>
         <button type="button" class="tool" data-tool="line" title="Linie (L)"><b>／</b><span>Linie</span></button>
-        <button type="button" class="tool" data-tool="triangle" title="Dreieck"><b>△</b><span>Dreieck</span></button>
-        <button type="button" class="tool" data-tool="polygon" title="Polygon"><b>⬟</b><span>Polygon</span></button>
-        <button type="button" class="tool" data-tool="freeShape" title="Beliebige freie Form"><b>〰</b><span>Freiform</span></button>
         <button type="button" class="tool" data-tool="pen" title="Freihand (P)"><b>✎</b><span>Pinsel</span></button>
-        <button type="button" class="tool" data-tool="pencil" title="Bleistift"><b>✏</b><span>Bleistift</span></button>
         <button type="button" class="tool" data-tool="bezier" title="Pfad (B)"><b>⌁</b><span>Pfad</span></button>
         <button type="button" class="tool" data-tool="eyedropper" title="Pipette (I)"><b>◉</b><span>Pipette</span></button>
         <button type="button" class="tool" data-tool="eraser" title="Objekt löschen (E)"><b>⌫</b><span>Radierer</span></button>
-        <button type="button" class="tool" data-tool="bucket" title="Farbeimer"><b>▰</b><span>Farbeimer</span></button>
-        <button type="button" class="tool" data-tool="gradient" title="Farbverlauf"><b>◒</b><span>Verlauf</span></button>
         <button type="button" class="tool" data-tool="comment" title="Kommentar-Pin (C)"><b>▣</b><span>Kommentar</span></button>
       </div>
       <section class="panel-section">
@@ -136,16 +121,7 @@
       <section id="layers-tab" class="right-content hidden" role="tabpanel" aria-label="Ebenenverwaltung">
         <div class="panel-heading">Ebenen <button type="button" id="layer-add" class="small-btn" aria-label="Ebene hinzufügen">＋</button></div>
         <div id="layers-list" class="layers-list" aria-label="Liste der Ebenen"></div>
-        <label class="field-label">Ebenendeckkraft
-          <input id="layer-opacity" type="range" min="0" max="100" value="100">
-        </label>
-        <div class="layer-actions">
-          <button type="button" id="layer-rename">Umbenennen</button>
-          <button type="button" id="layer-up">Nach vorn</button>
-          <button type="button" id="layer-down">Nach hinten</button>
-          <button type="button" id="layer-duplicate">Duplizieren</button>
-          <button type="button" id="layer-delete" class="danger-btn">Ebene löschen</button>
-        </div>
+        <div class="layer-actions"><button type="button" id="layer-up">Nach vorn</button><button type="button" id="layer-down">Nach hinten</button><button type="button" id="layer-duplicate">Duplizieren</button></div>
       </section>
       <section id="document-tab" class="right-content hidden" role="tabpanel" aria-label="Dokumenteinstellungen">
         <div class="panel-heading">Dokumenteinstellungen</div>
@@ -164,7 +140,7 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
   <input id="project-upload" type="file" accept=".json,.agstudio,.kreativestudio" hidden>
-  <input id="generic-image-upload" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+  <input id="generic-image-upload" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,.ico,.avif,.heic,.heif,.svg,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" hidden>
   <script src="app.js"></script>
 </body>
 </html>

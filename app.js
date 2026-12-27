@@ -1,2457 +1,9 @@
-const fs = require("node:fs");
-const path = require("node:path");
-
-const root = __dirname;
-const read = file => fs.readFileSync(path.join(root, file), "utf8");
-const html = read("index.html");
-const js = read("app.js");
-const css = read("styles.css");
-const packageJson = JSON.parse(read("package.json"));
-const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => id);
-const duplicates = ids.filter((id, index) => ids.indexOf(id) !== index);
-
-if (duplicates.length) {
-  throw new Error(`Doppelte HTML-IDs: ${[...new Set(duplicates)].join(", ")}`);
-}
-
-if ((html.match(/<!doctype\s+html/gi) || []).length !== 1) {
-  throw new Error("index.html muss genau ein HTML-Dokument enthalten.");
-}
-if ((html.match(/<html\b/gi) || []).length !== 1 || (html.match(/<\/html>/gi) || []).length !== 1) {
-  throw new Error("index.html enthält doppelte oder unvollständige Dokumentrahmen.");
-}
-
-for (const [, file] of html.matchAll(/(?:src|href)="([^"]+\.(?:js|css|svg))"/g)) {
-  if (/^(https?:)?\/\//i.test(file)) continue;
-  if (!fs.existsSync(path.resolve(root, file))) {
-    throw new Error(`Fehlende lokale Ressource: ${file}`);
-  }
-}
-
-const dynamicIds = new Set(["prop-opacity", "ratio-lock", "replace-image"]);
-const referencedIds = new Set([
-  ...[...js.matchAll(/\$\("([^"]+)"\)/g)].map(([, id]) => id),
-  ...[...js.matchAll(/getElementById\("([^"]+)"\)/g)].map(([, id]) => id)
-]);
-const missingIds = [...referencedIds].filter(id => !ids.includes(id) && !dynamicIds.has(id));
-if (missingIds.length) {
-  throw new Error(`JavaScript referenziert fehlende HTML-IDs: ${missingIds.join(", ")}`);
-}
-
-const functionNames = [...js.matchAll(/\bfunction\s+([\w$]+)\s*\(/g)].map(([, name]) => name);
-const duplicateFunctions = functionNames.filter((name, index) => functionNames.indexOf(name) !== index);
-if (duplicateFunctions.length) {
-  throw new Error(`Doppelte Funktionsdefinitionen: ${[...new Set(duplicateFunctions)].join(", ")}`);
-}
-
-for (const required of [
-  "function validateProjectData",
-  "function saveProject",
-  "function doExport",
-  "function switchPage",
-  "function undo",
-  "function redo"
-]) {
-  if (!js.includes(required)) throw new Error(`Erforderliche Funktion fehlt: ${required}`);
-}
-
-if (!packageJson.scripts?.test || !packageJson.scripts?.["check:syntax"]) {
-  throw new Error("npm-Test- und Syntaxprüfungen sind nicht konfiguriert.");
-}
-if (!css.trim() || !js.trim()) {
-  throw new Error("CSS oder JavaScript ist leer.");
-}
-
-console.log(`Static checks passed: ${ids.length} eindeutige IDs, lokale Ressourcen und Kernfunktionen vorhanden.`);
-if (missingIds.length) {
-  throw new Error(`JavaScript referenziert fehlende HTML-IDs: ${missingIds.join(", ")}`);
-}
-
-const functionNames = [...js.matchAll(/\bfunction\s+([\w$]+)\s*\(/g)].map(([, name]) => name);
-const duplicateFunctions = functionNames.filter((name, index) => functionNames.indexOf(name) !== index);
-if (duplicateFunctions.length) {
-  throw new Error(`Doppelte Funktionsdefinitionen: ${[...new Set(duplicateFunctions)].join(", ")}`);
-}
-
-for (const required of [
-  "function validateProjectData",
-  "function saveProject",
-  "function doExport",
-  "function switchPage",
-  "function undo",
-  "function redo"
-]) {
-  if (!js.includes(required)) throw new Error(`Erforderliche Funktion fehlt: ${required}`);
-}
-
-if (!packageJson.scripts?.test || !packageJson.scripts?.["check:syntax"]) {
-  throw new Error("npm-Test- und Syntaxprüfungen sind nicht konfiguriert.");
-}
-if (!css.trim() || !js.trim()) {
-  throw new Error("CSS oder JavaScript ist leer.");
-}
-
-console.log(`Static checks passed: ${ids.length} eindeutige IDs, lokale Ressourcen und Kernfunktionen vorhanden.`);
-};
-
-const imageCache = new Map();
-const mmToPx = mm => mm * 96 / 25.4;
-const uid = prefix => prefix + Math.random().toString(36).slice(2, 10);
-const clone = value => JSON.parse(JSON.stringify(value));
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-
-function toast(message) {
-  const element = $("toast");
-  element.textContent = message;
-  element.classList.remove("hidden");
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => element.classList.add("hidden"), 2600);
-}
-
-function markSaved() {
-  $("save-status").textContent = "Gespeichert";
-}
-
-function snapshot() {
-  return clone({
-    page: state.page,
-    pages: state.pages,
-    pageIndex: state.pageIndex,
-    objects: state.objects,
-    layers: state.layers,
-    activeLayerId: state.activeLayerId,
-    selectedIds: state.selectedIds
-  });
-}
-
-function pushHistory() {
-  const next = snapshot();
-  const previous = state.history.at(-1);
-  if (previous && JSON.stringify(previous) === JSON.stringify(next)) return false;
-  state.history.push(next);
-  if (state.history.length > 100) state.history.shift();
-  state.future = [];
-  updateUndoButtons();
-  return true;
-}
-
-function restore(saved) {
-  state.page = clone(saved.page);
-  state.pages = clone(saved.pages || []);
-  state.pageIndex = Number(saved.pageIndex) || 0;
-  state.objects = clone(saved.objects || []);
-  state.layers = clone(saved.layers || []);
-  ensureDefaultLayer();
-  state.activeLayerId = saved.activeLayerId && state.layers.some(layer => layer.id === saved.activeLayerId)
-    ? saved.activeLayerId
-    : state.layers[0]?.id || null;
-  state.selectedIds = Array.isArray(saved.selectedIds) ? saved.selectedIds : [];
-  state.selected = state.selectedIds[0] || null;
-  state.selectionMask = null;
-  state.selectionBox = null;
-  resizeCanvas();
-  render();
-  renderLayers();
-  showProperties();
-  updateUndoButtons();
-  scheduleSave();
-}
-
-function undo() {
-  if (!state.history.length) return;
-  state.future.push(snapshot());
-  restore(state.history.pop());
-  toast("Rückgängig");
-}
-
-function redo() {
-  if (!state.future.length) return;
-  state.history.push(snapshot());
-  restore(state.future.pop());
-  toast("Wiederholt");
-}
-
-function updateUndoButtons() {
-  $("undo-btn").disabled = state.history.length === 0;
-  $("redo-btn").disabled = state.future.length === 0;
-}
-
-$("undo-btn").addEventListener("click", undo);
-$("redo-btn").addEventListener("click", redo);
-
-function ensureDefaultLayer() {
-  if (!state.layers.length) {
-    state.layers = [{ id: uid("layer"), name: "Ebene 1", visible: true, locked: false, opacity: 1 }];
-  }
-  state.objects.forEach(object => {
-    if (!object.layerId) object.layerId = state.layers[0].id;
-  });
-  if (!state.activeLayerId) state.activeLayerId = state.layers[0].id;
-}
-
-function commitCurrentPage() {
-  if (!state.pages.length) return;
-  state.pages[state.pageIndex] = {
-    ...clone(state.page),
-    objects: clone(state.objects),
-    layers: clone(state.layers),
-    activeLayerId: state.activeLayerId
-  };
-}
-
-function scheduleSave() {
-  $("save-status").textContent = "Änderungen…";
-  clearTimeout(state.saveTimer);
-  state.saveTimer = setTimeout(() => {
-    commitCurrentPage();
-    const payload = {
-      version: 4,
-      name: $("project-name").value,
-      page: state.page,
-      pages: state.pages,
-      pageIndex: state.pageIndex,
-      objects: state.objects,
-      layers: state.layers,
-      activeLayerId: state.activeLayerId
-    };
-    try {
-      localStorage.setItem("kreativestudio-project", JSON.stringify(payload));
-      markSaved();
-    } catch {
-      $("save-status").textContent = "Speicher voll";
-    }
-  }, 650);
-}
-
-function resizeCanvas() {
-  canvas.width = state.page.w;
-  canvas.height = state.page.h;
-  canvas.style.width = `${state.page.w * state.zoom}px`;
-  canvas.style.height = `${state.page.h * state.zoom}px`;
-  wrap.style.width = `${state.page.w * state.zoom}px`;
-  wrap.style.height = `${state.page.h * state.zoom}px`;
-  $("page-label").textContent = `Seite ${state.pageIndex + 1} · ${state.page.name}`;
-  $("zoom-select").value = String(Math.round(state.zoom * 100));
-  state.selectionMask = null;
-  state.selectionBox = null;
-  state.selectionPoints = null;
-}
-
-function canvasPoint(event) {
-  const rect = canvas.getBoundingClientRect();
-  return {
-    x: clamp((event.clientX - rect.left) / state.zoom, 0, canvas.width),
-    y: clamp((event.clientY - rect.top) / state.zoom, 0, canvas.height)
-  };
-}
-
-function capturePointer(event) {
-  try {
-    if (canvas.hasPointerCapture?.(event.pointerId)) return;
-    capturePointer(event);
-  } catch {
-    // Synthetic PointerEvents and some browsers may not support capture.
-  }
-}
-
-function getLayer(id) {
-  return state.layers.find(layer => layer.id === id) || null;
-}
-
-function getSelectedObjects() {
-  return state.objects.filter(object => state.selectedIds.includes(object.id));
-}
-
-function getSelected() {
-  return state.objects.find(object => object.id === state.selected) || null;
-}
-
-function validColor(value) {
-  return /^#[0-9a-f]{6}$/i.test(value || "") || value === "transparent";
-}
-
-function objBounds(object) {
-  if (object.type === "line") {
-    return {
-      x: Math.min(object.x1, object.x2),
-      y: Math.min(object.y1, object.y2),
-      w: Math.max(1, Math.abs(object.x2 - object.x1)),
-      h: Math.max(1, Math.abs(object.y2 - object.y1))
-    };
-  }
-  if (object.type === "pen" || object.type === "path" || object.type === "polygon" || object.type === "triangle") {
-    if (object.points?.length) {
-      const xs = object.points.map(point => point.x);
-      const ys = object.points.map(point => point.y);
-      return {
-        x: Math.min(...xs),
-        y: Math.min(...ys),
-        w: Math.max(1, Math.max(...xs) - Math.min(...xs)),
-        h: Math.max(1, Math.max(...ys) - Math.min(...ys))
-      };
-    }
-  }
-  return {
-    x: Number(object.x) || 0,
-    y: Number(object.y) || 0,
-    w: Math.max(1, Number(object.w) || 1),
-    h: Math.max(1, Number(object.h) || 1)
-  };
-}
-
-function drawObject(target, object) {
-  if (!object.visible) return;
-  const layer = getLayer(object.layerId);
-  if (layer?.visible === false) return;
-  target.save();
-  target.globalAlpha = clamp((object.opacity ?? 1) * (layer?.opacity ?? 1), 0, 1);
-  target.lineCap = "round";
-  target.lineJoin = "round";
-  const bounds = objBounds(object);
-  const centerX = bounds.x + bounds.w / 2;
-  const centerY = bounds.y + bounds.h / 2;
-  target.translate(centerX, centerY);
-  target.rotate((object.rotation || 0) * Math.PI / 180);
-  target.translate(-centerX, -centerY);
-  target.lineWidth = object.strokeWidth ?? 2;
-  target.strokeStyle = object.stroke || "#0f172a";
-  target.fillStyle = object.fill || "#0d9488";
-
-  if (object.type === "rect") {
-    if (object.fill !== "transparent") target.fillRect(object.x, object.y, object.w, object.h);
-    if (object.strokeWidth) target.strokeRect(object.x, object.y, object.w, object.h);
-  } else if (object.type === "ellipse") {
-    target.beginPath();
-    target.ellipse(object.x + object.w / 2, object.y + object.h / 2, Math.abs(object.w / 2), Math.abs(object.h / 2), 0, 0, Math.PI * 2);
-    if (object.fill !== "transparent") target.fill();
-    if (object.strokeWidth) target.stroke();
-  } else if (object.type === "line") {
-    target.beginPath();
-    target.moveTo(object.x1, object.y1);
-    target.lineTo(object.x2, object.y2);
-    target.stroke();
-  } else if (object.type === "text") {
-    target.fillStyle = object.color || object.fill || "#0f172a";
-    target.font = `${object.italic ? "italic " : ""}${object.bold ? "700 " : ""}${object.fontSize || 32}px "${object.font || "Arial"}"`;
-    target.textAlign = object.align || "left";
-    target.textBaseline = "top";
-    String(object.text || "").split("\n").forEach((line, index) => {
-      target.fillText(line, object.x, object.y + index * (object.fontSize || 32) * 1.25);
-    });
-  } else if (object.type === "pen" || object.type === "path" || object.type === "polygon") {
-    if (object.points?.length) {
-      target.beginPath();
-      target.moveTo(object.points[0].x, object.points[0].y);
-      object.points.slice(1).forEach(point => target.lineTo(point.x, point.y));
-      if (object.closed) target.closePath();
-      if (object.closed && object.fill !== "transparent") target.fill();
-      if (object.strokeWidth) target.stroke();
-    }
-  } else if (object.type === "triangle") {
-    const points = object.points?.length === 3 ? object.points : [
-      { x: object.x + object.w / 2, y: object.y },
-      { x: object.x + object.w, y: object.y + object.h },
-      { x: object.x, y: object.y + object.h }
-    ];
-    target.beginPath();
-    target.moveTo(points[0].x, points[0].y);
-    target.lineTo(points[1].x, points[1].y);
-    target.lineTo(points[2].x, points[2].y);
-    target.closePath();
-    if (object.fill !== "transparent") target.fill();
-    if (object.strokeWidth) target.stroke();
-  } else if (object.type === "gradient") {
-    const gradient = target.createLinearGradient(object.x, object.y, object.x + object.w, object.y + object.h);
-    gradient.addColorStop(0, object.color1 || "#ffffff");
-    gradient.addColorStop(1, object.color2 || "#0d9488");
-    target.fillStyle = gradient;
-    target.fillRect(object.x, object.y, object.w, object.h);
-  } else if (object.type === "image" && object.src) {
-    const image = imageCache.get(object.id);
-    if (image?.complete) target.drawImage(image, object.x, object.y, object.w, object.h);
-    else loadImageObject(object);
-  } else if (object.type === "comment") {
-    target.fillStyle = "#f59e0b";
-    target.beginPath();
-    target.arc(object.x + 13, object.y + 13, 13, 0, Math.PI * 2);
-    target.fill();
-    target.fillStyle = "#fff";
-    target.font = "bold 15px Arial";
-    target.textAlign = "center";
-    target.fillText("!", object.x + 13, object.y + 21);
-  }
-  target.restore();
-}
-
-function loadImageObject(object) {
-  if (imageCache.has(object.id)) return;
-  const image = new Image();
-  image.onload = render;
-  image.onerror = () => toast(`Bild konnte nicht geladen werden: ${object.name || "Unbenannt"}`);
-  image.src = object.src;
-  imageCache.set(object.id, image);
-}
-
-function drawSelectionOverlay() {
-  if (state.selectionMask) {
-    const overlayCanvas = document.createElement("canvas");
-    overlayCanvas.width = canvas.width;
-    overlayCanvas.height = canvas.height;
-    const overlayContext = overlayCanvas.getContext("2d");
-    const overlay = overlayContext.createImageData(canvas.width, canvas.height);
-    const mask = state.selectionMask;
-    for (let index = 0; index < mask.length; index++) {
-      if (!mask[index]) continue;
-      const offset = index * 4;
-      overlay.data[offset] = 13;
-      overlay.data[offset + 1] = 148;
-      overlay.data[offset + 2] = 136;
-      overlay.data[offset + 3] = 46;
-    }
-    overlayContext.putImageData(overlay, 0, 0);
-    ctx.drawImage(overlayCanvas, 0, 0);
-  }
-  if (state.selectionBox) {
-    ctx.save();
-    ctx.strokeStyle = "#0d9488";
-    ctx.setLineDash([6, 4]);
-    ctx.strokeRect(state.selectionBox.x, state.selectionBox.y, state.selectionBox.w, state.selectionBox.h);
-    ctx.restore();
-  }
-  if (state.selectionPoints?.length) {
-    ctx.save();
-    ctx.strokeStyle = "#0d9488";
-    ctx.setLineDash([5, 4]);
-    ctx.beginPath();
-    ctx.moveTo(state.selectionPoints[0].x, state.selectionPoints[0].y);
-    state.selectionPoints.slice(1).forEach(point => ctx.lineTo(point.x, point.y));
-    ctx.stroke();
-    ctx.restore();
-  }
-  if (state.selectedIds.length === 1) {
-    const object = state.objects.find(item => item.id === state.selectedIds[0]);
-    if (object && !object.locked) drawObjectHandles(object);
-  }
-}
-
-function drawObjectHandles(object) {
-  const bounds = objBounds(object);
-  ctx.save();
-  ctx.strokeStyle = "#0d9488";
-  ctx.fillStyle = "#fff";
-  ctx.lineWidth = 1.5;
-  ctx.setLineDash([5, 4]);
-  ctx.strokeRect(bounds.x, bounds.y, bounds.w, bounds.h);
-  ctx.setLineDash([]);
-  const handles = [
-    [bounds.x, bounds.y], [bounds.x + bounds.w / 2, bounds.y], [bounds.x + bounds.w, bounds.y],
-    [bounds.x + bounds.w, bounds.y + bounds.h / 2], [bounds.x + bounds.w, bounds.y + bounds.h],
-    [bounds.x + bounds.w / 2, bounds.y + bounds.h], [bounds.x, bounds.y + bounds.h], [bounds.x, bounds.y + bounds.h / 2]
-  ];
-  handles.forEach(([x, y]) => {
-    ctx.beginPath();
-    ctx.rect(x - 5, y - 5, 10, 10);
-    ctx.fill();
-    ctx.stroke();
-  });
-  ctx.beginPath();
-  ctx.moveTo(bounds.x + bounds.w / 2, bounds.y);
-  ctx.lineTo(bounds.x + bounds.w / 2, bounds.y - 25);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(bounds.x + bounds.w / 2, bounds.y - 30, 5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
-}
-
-function render() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = state.page.bg;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  state.objects.forEach(object => drawObject(ctx, object));
-  if (state.grid) {
-    ctx.save();
-    ctx.strokeStyle = "#cbd5e155";
-    ctx.lineWidth = 1;
-    const grid = Number($("grid-size").value) || 20;
-    for (let x = 0; x < canvas.width; x += grid) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, canvas.height);
-      ctx.stroke();
-    }
-    for (let y = 0; y < canvas.height; y += grid) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(canvas.width, y);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-  if (state.guides) {
-    ctx.save();
-    ctx.strokeStyle = "#0d9488";
-    ctx.setLineDash([6, 5]);
-    [canvas.width / 2, canvas.width * 0.1, canvas.width * 0.9].forEach(x => {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, canvas.height);
-      ctx.stroke();
-    });
-    [canvas.height / 2, canvas.height * 0.1, canvas.height * 0.9].forEach(y => {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(canvas.width, y);
-      ctx.stroke();
-    });
-    ctx.restore();
-  }
-  drawSelectionOverlay();
-}
-
-function hitTest(point) {
-  for (let index = state.objects.length - 1; index >= 0; index--) {
-    const object = state.objects[index];
-    if (!object.visible || object.locked) continue;
-    const layer = getLayer(object.layerId);
-    if (layer?.visible === false || layer?.locked) continue;
-    const bounds = objBounds(object);
-    if (point.x >= bounds.x - 5 && point.x <= bounds.x + bounds.w + 5 &&
-        point.y >= bounds.y - 5 && point.y <= bounds.y + bounds.h + 5) return object;
-  }
-  return null;
-}
-
-function hitHandle(point, object) {
-  if (!object) return null;
-  const bounds = objBounds(object);
-  const epsilon = 10 / state.zoom;
-  const handles = [
-    ["nw", bounds.x, bounds.y],
-    ["n", bounds.x + bounds.w / 2, bounds.y],
-    ["ne", bounds.x + bounds.w, bounds.y],
-    ["e", bounds.x + bounds.w, bounds.y + bounds.h / 2],
-    ["se", bounds.x + bounds.w, bounds.y + bounds.h],
-    ["s", bounds.x + bounds.w / 2, bounds.y + bounds.h],
-    ["sw", bounds.x, bounds.y + bounds.h],
-    ["w", bounds.x, bounds.y + bounds.h / 2]
-  ];
-  for (const [name, x, y] of handles) {
-    if (Math.hypot(point.x - x, point.y - y) <= epsilon) return name;
-  }
-  if (Math.hypot(point.x - (bounds.x + bounds.w / 2), point.y - (bounds.y - 30)) <= epsilon) return "rotate";
-  return null;
-}
-
-function setTool(tool) {
-  state.tool = tool;
-  state.selectionBox = null;
-  state.selectionPoints = null;
-  state.polygonPoints = [];
-  document.querySelectorAll(".tool").forEach(button => button.classList.toggle("active", button.dataset.tool === tool));
-  const cursors = {
-    hand: "grab", text: "text", eyedropper: "copy",
-    pen: "crosshair", pencil: "crosshair", eraser: "crosshair",
-    bucket: "crosshair", gradient: "crosshair", rectSelect: "crosshair",
-    ellipseSelect: "crosshair", lasso: "crosshair", polygonLasso: "crosshair",
-    magicWand: "crosshair", crop: "crosshair", rect: "crosshair",
-    ellipse: "crosshair", line: "crosshair", triangle: "crosshair",
-    polygon: "crosshair", freeShape: "crosshair"
-  };
-  canvas.style.cursor = cursors[tool] || (tool === "move" ? "move" : tool === "select" ? "default" : "crosshair");
-  toast(`Werkzeug: ${toolName(tool)}`);
-}
-
-function toolName(tool) {
-  return ({
-    select: "Auswahl", rectSelect: "Rechteckauswahl", ellipseSelect: "Ellipsenauswahl",
-    lasso: "Lasso", polygonLasso: "Polygon-Lasso", magicWand: "Zauberstab",
-    move: "Verschieben", crop: "Zuschneiden", pen: "Pinsel", pencil: "Bleistift",
-    eraser: "Radierer", bucket: "Farbeimer", gradient: "Farbverlauf",
-    eyedropper: "Pipette", hand: "Hand", text: "Text", rect: "Rechteck",
-    ellipse: "Ellipse", line: "Linie", triangle: "Dreieck", polygon: "Polygon",
-    freeShape: "Freie Form", bezier: "Pfad"
-  })[tool] || tool;
-}
-
-function addObject(object) {
-  pushHistory();
-  const result = {
-    id: uid("object"),
-    name: object.name || object.type,
-    visible: true,
-    locked: false,
-    opacity: state.opacity,
-    fill: state.fill,
-    stroke: state.stroke,
-    strokeWidth: state.strokeWidth,
-    rotation: 0,
-    layerId: state.activeLayerId,
-    ...object
-  };
-  state.objects.push(result);
-  state.selectedIds = [result.id];
-  state.selected = result.id;
-  render();
-  renderLayers();
-  showProperties();
-  scheduleSave();
-  return result;
-}
-
-function setSelectionFromBounds(box, elliptic = false) {
-  const mask = new Uint8Array(canvas.width * canvas.height);
-  for (let y = Math.max(0, Math.floor(box.y)); y < Math.min(canvas.height, Math.ceil(box.y + box.h)); y++) {
-    for (let x = Math.max(0, Math.floor(box.x)); x < Math.min(canvas.width, Math.ceil(box.x + box.w)); x++) {
-      if (elliptic) {
-        const dx = (x - (box.x + box.w / 2)) / Math.max(1, box.w / 2);
-        const dy = (y - (box.y + box.h / 2)) / Math.max(1, box.h / 2);
-        if (dx * dx + dy * dy <= 1) mask[y * canvas.width + x] = 1;
-      } else {
-        mask[y * canvas.width + x] = 1;
-      }
-    }
-  }
-  state.selectionMask = mask;
-  selectObjectsInsideMask();
-  render();
-  showProperties();
-}
-
-function selectObjectsInsideMask() {
-  const selected = [];
-  state.objects.forEach(object => {
-    const bounds = objBounds(object);
-    const cx = Math.floor(bounds.x + bounds.w / 2);
-    const cy = Math.floor(bounds.y + bounds.h / 2);
-    if (cx >= 0 && cx < canvas.width && cy >= 0 && cy < canvas.height &&
-        state.selectionMask[cy * canvas.width + cx]) selected.push(object.id);
-  });
-  state.selectedIds = selected;
-  state.selected = selected[0] || null;
-  renderLayers();
-  showProperties();
-}
-
-function magicWand(point) {
-  const x = Math.floor(point.x);
-  const y = Math.floor(point.y);
-  if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) return;
-  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-  const index = (y * canvas.width + x) * 4;
-  const target = [data[index], data[index + 1], data[index + 2], data[index + 3]];
-  const tolerance = 24;
-  const mask = new Uint8Array(canvas.width * canvas.height);
-  const visited = new Uint8Array(canvas.width * canvas.height);
-  const queue = [y * canvas.width + x];
-  visited[y * canvas.width + x] = 1;
-  while (queue.length) {
-    const pixel = queue.pop();
-    const py = Math.floor(pixel / canvas.width);
-    const px = pixel - py * canvas.width;
-    const offset = pixel * 4;
-    const distance =
-      Math.abs(data[offset] - target[0]) +
-      Math.abs(data[offset + 1] - target[1]) +
-      Math.abs(data[offset + 2] - target[2]) +
-      Math.abs(data[offset + 3] - target[3]);
-    if (distance > tolerance * 4) continue;
-    mask[pixel] = 1;
-    if (px > 0 && !visited[pixel - 1]) { visited[pixel - 1] = 1; queue.push(pixel - 1); }
-    if (px + 1 < canvas.width && !visited[pixel + 1]) { visited[pixel + 1] = 1; queue.push(pixel + 1); }
-    if (py > 0 && !visited[pixel - canvas.width]) { visited[pixel - canvas.width] = 1; queue.push(pixel - canvas.width); }
-    if (py + 1 < canvas.height && !visited[pixel + canvas.width]) { visited[pixel + canvas.width] = 1; queue.push(pixel + canvas.width); }
-  }
-  state.selectionMask = mask;
-  selectObjectsInsideMask();
-  render();
-}
-
-function pointerDown(event) {
-  if (event.button !== 0) return;
-  const point = canvasPoint(event);
-  const tool = state.tool;
-
-  if (tool === "hand") {
-    state.drag = { kind: "pan", sx: event.clientX, sy: event.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
-    capturePointer(event);
-    return;
-  }
-  if (tool === "eyedropper") {
-    const pixel = ctx.getImageData(clamp(Math.floor(point.x), 0, canvas.width - 1), clamp(Math.floor(point.y), 0, canvas.height - 1), 1, 1).data;
-    const color = "#" + [...pixel.slice(0, 3)].map(value => value.toString(16).padStart(2, "0")).join("");
-    state.fill = color;
-    $("fill-color").value = color;
-    toast(`Farbe aufgenommen: ${color}`);
-    return;
-  }
-  if (tool === "bucket") {
-    const hit = hitTest(point);
-    pushHistory();
-    if (hit) {
-      hit.fill = state.fill;
-    } else {
-      state.page.bg = state.fill;
-      $("page-color").value = state.fill;
-    }
-    render();
-    scheduleSave();
-    return;
-  }
-  if (tool === "eraser") {
-    const hit = hitTest(point);
-    if (hit) {
-      pushHistory();
-      state.objects = state.objects.filter(object => object.id !== hit.id);
-      state.selectedIds = [];
-      state.selected = null;
-      render();
-      renderLayers();
-      showProperties();
-      scheduleSave();
-    }
-    return;
-  }
-  if (tool === "text") {
-    addObject({
-      type: "text",
-      name: "Text",
-      x: point.x,
-      y: point.y,
-      w: 250,
-      h: 60,
-      text: "Dein Text",
-      fontSize: 32,
-      fill: "#0f172a",
-      color: "#0f172a",
-      strokeWidth: 0
-    });
-    return;
-  }
-  if (tool === "magicWand") {
-    magicWand(point);
-    return;
-  }
-  if (tool === "rectSelect" || tool === "ellipseSelect") {
-    state.selectionElliptical = tool === "ellipseSelect";
-    state.selectionBox = { x: point.x, y: point.y, w: 0, h: 0 };
-    state.drag = { kind: "selection", start: point };
-    capturePointer(event);
-    return;
-  }
-  if (tool === "lasso") {
-    state.selectionPoints = [point];
-    state.drag = { kind: "lasso", points: [point] };
-    capturePointer(event);
-    return;
-  }
-  if (tool === "polygonLasso") {
-    state.selectionPoints ||= [];
-    state.selectionPoints.push(point);
-    if (event.detail === 2 && state.selectionPoints.length > 2) {
-      const mask = new Uint8Array(canvas.width * canvas.height);
-      const points = state.selectionPoints;
-      for (let y = 0; y < canvas.height; y++) {
-        for (let x = 0; x < canvas.width; x++) {
-          let inside = false;
-          for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
-            const a = points[i], b = points[j];
-            if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside;
-          }
-          if (inside) mask[y * canvas.width + x] = 1;
-        }
-      }
-      state.selectionMask = mask;
-      selectObjectsInsideMask();
-      state.selectionPoints = null;
-    }
-    render();
-    return;
-  }
-  if (tool === "crop") {
-    state.selectionBox = { x: point.x, y: point.y, w: 0, h: 0 };
-    state.drag = { kind: "crop", start: point };
-    capturePointer(event);
-    return;
-  }
-  if (tool === "gradient") {
-    state.drag = { kind: "gradient", start: point };
-    capturePointer(event);
-    return;
-  }
-  if (tool === "move") {
-    const hit = hitTest(point);
-    if (hit) {
-      if (!state.selectedIds.includes(hit.id)) {
-        state.selectedIds = [hit.id];
-        state.selected = hit.id;
-        render();
-        renderLayers();
-        showProperties();
-      }
-      pushHistory();
-      state.drag = {
-        kind: "move",
-        ids: [...state.selectedIds],
-        start: point,
-        originals: state.objects.filter(object => state.selectedIds.includes(object.id)).map(object => clone(object))
-      };
-      capturePointer(event);
-    }
-    return;
-  }
-  if (tool === "comment") {
-    const text = prompt("Kommentar eingeben:", "Bitte hier prüfen");
-    if (text) addObject({ type: "comment", name: "Kommentar", x: point.x - 13, y: point.y - 13, w: 26, h: 26, text, fill: "#f59e0b", strokeWidth: 0 });
-    return;
-  }
-  if (tool === "select") {
-    const hit = hitTest(point);
-    if (!event.shiftKey && hit) {
-      const handle = hitHandle(point, hit);
-      if (handle) {
-        pushHistory();
-        if (handle === "rotate") {
-          const bounds = objBounds(hit);
-          state.drag = {
-            kind: "rotate",
-            id: hit.id,
-            cx: bounds.x + bounds.w / 2,
-            cy: bounds.y + bounds.h / 2,
-            startAngle: Math.atan2(point.y - (bounds.y + bounds.h / 2), point.x - (bounds.x + bounds.w / 2)),
-            original: hit.rotation || 0
-          };
-        } else {
-          const bounds = objBounds(hit);
-          state.drag = { kind: "resize", id: hit.id, handle, start: point, original: clone(hit), bounds };
-        }
-        capturePointer(event);
-        return;
-      }
-    }
-    if (event.shiftKey && hit) {
-      state.selectedIds = state.selectedIds.includes(hit.id)
-        ? state.selectedIds.filter(id => id !== hit.id)
-        : [...state.selectedIds, hit.id];
-      state.selected = state.selectedIds[0] || null;
-    } else {
-      state.selectedIds = hit ? [hit.id] : [];
-      state.selected = hit?.id || null;
-    }
-    if (hit) {
-      pushHistory();
-      state.drag = {
-        kind: "move",
-        ids: [...state.selectedIds],
-        start: point,
-        originals: state.objects.filter(object => state.selectedIds.includes(object.id)).map(object => clone(object))
-      };
-      capturePointer(event);
-    }
-    render();
-    renderLayers();
-    showProperties();
-    return;
-  }
-  if (["pen", "pencil", "rect", "ellipse", "line", "triangle", "polygon", "freeShape", "bezier"].includes(tool)) {
-    if (tool === "polygon") {
-      state.polygonPoints ||= [];
-      state.polygonPoints.push(point);
-      if (event.detail === 2 && state.polygonPoints.length >= 3) {
-        addObject({ type: "polygon", name: "Polygon", points: clone(state.polygonPoints), closed: true, strokeWidth: state.strokeWidth, fill: state.fill });
-        state.polygonPoints = [];
-      }
-      render();
-      return;
-    }
-    state.drag = {
-      kind: "draw",
-      tool,
-      start: point,
-      last: point,
-      points: [point]
-    };
-    capturePointer(event);
-  }
-}
-
-function pointInSelection(point) {
-  if (state.selectionMask) {
-    const x = Math.floor(point.x), y = Math.floor(point.y);
-    return x >= 0 && y >= 0 && x < canvas.width && y < canvas.height &&
-      state.selectionMask[y * canvas.width + x] === 1;
-  }
-  return true;
-}
-
-function pointerMove(event) {
-  const point = canvasPoint(event);
-  $("pointer-status").textContent = `X: ${Math.round(point.x)} · Y: ${Math.round(point.y)}`;
-  const drag = state.drag;
-  if (!drag) return;
-
-  if (drag.kind === "pan") {
-    scroll.scrollLeft = drag.left - (event.clientX - drag.sx);
-    scroll.scrollTop = drag.top - (event.clientY - drag.sy);
-    return;
-  }
-  if (drag.kind === "move") {
-    const dx = point.x - drag.start.x;
-    const dy = point.y - drag.start.y;
-    drag.originals.forEach(original => {
-      const object = state.objects.find(item => item.id === original.id);
-      if (!object) return;
-      if (object.points) {
-        object.points = original.points.map(p => ({ x: p.x + dx, y: p.y + dy }));
-      } else if (object.type === "line") {
-        object.x1 = original.x1 + dx;
-        object.y1 = original.y1 + dy;
-        object.x2 = original.x2 + dx;
-        object.y2 = original.y2 + dy;
-      }
-      object.x = (original.x || 0) + dx;
-      object.y = (original.y || 0) + dy;
-    });
-    render();
-    showProperties(false);
-    return;
-  }
-  if (drag.kind === "resize") {
-    const object = state.objects.find(item => item.id === drag.id);
-    if (!object) return;
-    let x = drag.bounds.x;
-    let y = drag.bounds.y;
-    let w = drag.bounds.w;
-    let h = drag.bounds.h;
-    const dx = point.x - drag.start.x;
-    const dy = point.y - drag.start.y;
-    if (drag.handle.includes("e")) w = Math.max(2, drag.bounds.w + dx);
-    if (drag.handle.includes("w")) {
-      w = Math.max(2, drag.bounds.w - dx);
-      x = drag.bounds.x + drag.bounds.w - w;
-    }
-    if (drag.handle.includes("s")) h = Math.max(2, drag.bounds.h + dy);
-    if (drag.handle.includes("n")) {
-      h = Math.max(2, drag.bounds.h - dy);
-      y = drag.bounds.y + drag.bounds.h - h;
-    }
-    if (event.shiftKey && drag.original.type === "image") {
-      const ratio = drag.bounds.w / drag.bounds.h;
-      if (Math.abs(dx) > Math.abs(dy)) h = w / ratio;
-      else w = h * ratio;
-    }
-    const sx = w / drag.bounds.w;
-    const sy = h / drag.bounds.h;
-    const mapX = value => x + (value - drag.bounds.x) * sx;
-    const mapY = value => y + (value - drag.bounds.y) * sy;
-    if (object.type === "line") {
-      object.x1 = mapX(drag.original.x1);
-      object.y1 = mapY(drag.original.y1);
-      object.x2 = mapX(drag.original.x2);
-      object.y2 = mapY(drag.original.y2);
-    } else if (object.points) {
-      object.points = drag.original.points.map(p => ({ x: mapX(p.x), y: mapY(p.y) }));
-    }
-    object.x = x;
-    object.y = y;
-    object.w = w;
-    object.h = h;
-    render();
-    showProperties(false);
-    return;
-  }
-  if (drag.kind === "rotate") {
-    const object = state.objects.find(item => item.id === drag.id);
-    if (!object) return;
-    const angle = drag.original + (Math.atan2(point.y - drag.cy, point.x - drag.cx) - drag.startAngle) * 180 / Math.PI;
-    object.rotation = angle;
-    $("rotation-out").textContent = `${Math.round(angle)}°`;
-    render();
-    return;
-  }
-  if (drag.kind === "selection") {
-    const x = Math.min(drag.start.x, point.x);
-    const y = Math.min(drag.start.y, point.y);
-    state.selectionBox = { x, y, w: Math.abs(point.x - drag.start.x), h: Math.abs(point.y - drag.start.y) };
-    render();
-    return;
-  }
-  if (drag.kind === "lasso") {
-    drag.points.push(point);
-    state.selectionPoints = drag.points;
-    render();
-    return;
-  }
-  if (drag.kind === "crop") {
-    const x = Math.min(drag.start.x, point.x);
-    const y = Math.min(drag.start.y, point.y);
-    state.selectionBox = { x, y, w: Math.abs(point.x - drag.start.x), h: Math.abs(point.y - drag.start.y) };
-    render();
-    return;
-  }
-  if (drag.kind === "gradient") {
-    drag.last = point;
-    render();
-    const gradient = ctx.createLinearGradient(drag.start.x, drag.start.y, point.x, point.y);
-    gradient.addColorStop(0, state.fill);
-    gradient.addColorStop(1, state.stroke);
-    ctx.save();
-    ctx.fillStyle = gradient;
-    ctx.fillRect(Math.min(drag.start.x, point.x), Math.min(drag.start.y, point.y), Math.abs(point.x - drag.start.x), Math.abs(point.y - drag.start.y));
-    ctx.restore();
-    return;
-  }
-  if (drag.kind === "draw") {
-    drag.last = point;
-    if (drag.tool === "pen" || drag.tool === "pencil" || drag.tool === "freeShape") {
-      drag.points.push(point);
-    }
-    render();
-    ctx.save();
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = state.stroke;
-    ctx.fillStyle = state.fill;
-    ctx.lineWidth = drag.tool === "pencil" ? 1 : state.strokeWidth;
-    ctx.globalAlpha = state.opacity;
-    if (drag.tool === "rect") {
-      const x = Math.min(drag.start.x, point.x);
-      const y = Math.min(drag.start.y, point.y);
-      const w = Math.abs(point.x - drag.start.x);
-      const h = Math.abs(point.y - drag.start.y);
-      ctx.fillRect(x, y, w, h);
-      if (state.strokeWidth) ctx.strokeRect(x, y, w, h);
-    } else if (drag.tool === "ellipse") {
-      ctx.beginPath();
-      ctx.ellipse((drag.start.x + point.x) / 2, (drag.start.y + point.y) / 2, Math.abs(point.x - drag.start.x) / 2, Math.abs(point.y - drag.start.y) / 2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      if (state.strokeWidth) ctx.stroke();
-    } else if (drag.tool === "line") {
-      ctx.beginPath();
-      ctx.moveTo(drag.start.x, drag.start.y);
-      ctx.lineTo(point.x, point.y);
-      ctx.stroke();
-    } else if (drag.tool === "triangle") {
-      ctx.beginPath();
-      ctx.moveTo((drag.start.x + point.x) / 2, drag.start.y);
-      ctx.lineTo(point.x, point.y);
-      ctx.lineTo(drag.start.x, point.y);
-      ctx.closePath();
-      ctx.fill();
-      if (state.strokeWidth) ctx.stroke();
-    } else if (drag.tool === "bezier" || drag.tool === "freeShape" || drag.tool === "pen" || drag.tool === "pencil") {
-      ctx.beginPath();
-      ctx.moveTo(drag.points[0].x, drag.points[0].y);
-      drag.points.slice(1).forEach(p => ctx.lineTo(p.x, p.y));
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-}
-
-function pointerUp(event) {
-  const drag = state.drag;
-  if (!drag) return;
-  const point = canvasPoint(event);
-  state.drag = null;
-
-  if (drag.kind === "selection") {
-    setSelectionFromBounds(state.selectionBox, state.selectionElliptical);
-    return;
-  }
-  if (drag.kind === "lasso") {
-    if (drag.points.length > 2) {
-      const mask = new Uint8Array(canvas.width * canvas.height);
-      const points = drag.points;
-      for (let y = 0; y < canvas.height; y++) {
-        for (let x = 0; x < canvas.width; x++) {
-          let inside = false;
-          for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
-            const a = points[i], b = points[j];
-            if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside;
-          }
-          if (inside) mask[y * canvas.width + x] = 1;
-        }
-      }
-      state.selectionMask = mask;
-      selectObjectsInsideMask();
-    }
-    state.selectionPoints = null;
-    render();
-    return;
-  }
-  if (drag.kind === "crop") {
-    const box = state.selectionBox;
-    if (box && box.w >= 20 && box.h >= 20) {
-      pushHistory();
-      const x = Math.max(0, Math.round(box.x));
-      const y = Math.max(0, Math.round(box.y));
-      const w = Math.max(1, Math.round(box.w));
-      const h = Math.max(1, Math.round(box.h));
-      state.objects.forEach(object => {
-        if (object.points) {
-          object.points = object.points.map(p => ({ x: p.x - x, y: p.y - y }));
-        } else if (object.type === "line") {
-          object.x1 -= x; object.y1 -= y; object.x2 -= x; object.y2 -= y;
-        } else {
-          object.x = (object.x || 0) - x;
-          object.y = (object.y || 0) - y;
-        }
-      });
-      state.page.w = w;
-      state.page.h = h;
-      state.page.mmW = w * 25.4 / 96;
-      state.page.mmH = h * 25.4 / 96;
-      state.selectionBox = null;
-      resizeCanvas();
-      render();
-      scheduleSave();
-      toast("Zeichenfläche zugeschnitten");
-    } else {
-      state.selectionBox = null;
-      render();
-    }
-    return;
-  }
-  if (drag.kind === "gradient") {
-    const x = Math.min(drag.start.x, drag.last?.x ?? drag.start.x);
-    const y = Math.min(drag.start.y, drag.last?.y ?? drag.start.y);
-    const w = Math.max(2, Math.abs((drag.last?.x ?? drag.start.x) - drag.start.x));
-    const h = Math.max(2, Math.abs((drag.last?.y ?? drag.start.y) - drag.start.y));
-    addObject({ type: "gradient", name: "Farbverlauf", x, y, w, h, color1: state.fill, color2: state.stroke, fill: "transparent", strokeWidth: 0 });
-    return;
-  }
-  if (drag.kind === "move" || drag.kind === "resize" || drag.kind === "rotate") {
-    render();
-    renderLayers();
-    showProperties();
-    scheduleSave();
-    return;
-  }
-  if (drag.kind !== "draw") return;
-
-  const end = drag.last || point;
-  const x = Math.min(drag.start.x, end.x);
-  const y = Math.min(drag.start.y, end.y);
-  const w = Math.max(2, Math.abs(end.x - drag.start.x));
-  const h = Math.max(2, Math.abs(end.y - drag.start.y));
-  let object;
-  if (drag.tool === "pen" || drag.tool === "pencil" || drag.tool === "freeShape") {
-    object = {
-      type: "pen",
-      name: drag.tool === "pencil" ? "Bleistiftstrich" : drag.tool === "freeShape" ? "Freie Form" : "Pinselstrich",
-      points: drag.points,
-      closed: drag.tool === "freeShape",
-      fill: drag.tool === "freeShape" ? state.fill : "transparent",
-      strokeWidth: drag.tool === "pencil" ? 1 : state.strokeWidth
-    };
-  } else if (drag.tool === "line") {
-    object = {
-      type: "line", name: "Linie",
-      x1: drag.start.x, y1: drag.start.y, x2: end.x, y2: end.y,
-      x, y, w, h, fill: "transparent"
-    };
-  } else if (drag.tool === "triangle") {
-    const points = [
-      { x: (drag.start.x + end.x) / 2, y: drag.start.y },
-      { x: end.x, y: end.y },
-      { x: drag.start.x, y: end.y }
-    ];
-    object = { type: "triangle", name: "Dreieck", points, closed: true, fill: state.fill, strokeWidth: state.strokeWidth };
-  } else if (drag.tool === "bezier") {
-    object = { type: "path", name: "Pfad", points: drag.points, closed: false, fill: "transparent", strokeWidth: state.strokeWidth };
-  } else {
-    object = { type: drag.tool, name: drag.tool === "rect" ? "Rechteck" : "Ellipse", x, y, w, h };
-  }
-  addObject(object);
-  state.drag = null;
-}
-
-canvas.addEventListener("pointerdown", pointerDown);
-canvas.addEventListener("pointermove", pointerMove);
-canvas.addEventListener("pointerup", pointerUp);
-canvas.addEventListener("pointercancel", pointerUp);
-
-canvas.addEventListener("dblclick", event => {
-  const point = canvasPoint(event);
-  const object = hitTest(point);
-  if (object?.type === "text") editText(object);
-  if (state.tool === "polygon" && state.polygonPoints.length >= 3) {
-    addObject({ type: "polygon", name: "Polygon", points: clone(state.polygonPoints), closed: true, fill: state.fill, strokeWidth: state.strokeWidth });
-    state.polygonPoints = [];
-  }
-  if (state.tool === "polygonLasso" && state.selectionPoints?.length >= 3) {
-    const mask = new Uint8Array(canvas.width * canvas.height);
-    const points = state.selectionPoints;
-    for (let y = 0; y < canvas.height; y++) {
-      for (let x = 0; x < canvas.width; x++) {
-        let inside = false;
-        for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
-          const a = points[i], b = points[j];
-          if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside;
-        }
-        if (inside) mask[y * canvas.width + x] = 1;
-      }
-    }
-    state.selectionMask = mask;
-    selectObjectsInsideMask();
-    state.selectionPoints = null;
-    render();
-  }
-});
-
-function editText(object) {
-  const editor = $("text-editor");
-  editor.textContent = object.text || "";
-  editor.style.left = `${object.x * state.zoom}px`;
-  editor.style.top = `${object.y * state.zoom}px`;
-  editor.style.width = `${Math.max(140, object.w * state.zoom)}px`;
-  editor.style.font = `${object.fontSize || 32}px ${object.font || "Arial"}`;
-  editor.style.color = object.color || object.fill || "#0f172a";
-  editor.classList.remove("hidden");
-  editor.focus();
-  state.editingText = object.id;
-  const finish = () => {
-    if (state.editingText !== object.id) return;
-    pushHistory();
-    object.text = editor.innerText;
-    object.h = Math.max(object.fontSize || 32, editor.scrollHeight / state.zoom);
-    editor.classList.add("hidden");
-    state.editingText = null;
-    editor.removeEventListener("blur", finish);
-    render();
-    renderLayers();
-    showProperties();
-    scheduleSave();
-  };
-  editor.addEventListener("blur", finish, { once: true });
-}
-
-function showProperties(renderFields = true) {
-  const object = getSelected();
-  $("no-selection").classList.toggle("hidden", !!object);
-  $("object-properties").classList.toggle("hidden", !object);
-  $("selection-status").textContent = object
-    ? `Ausgewählt: ${object.name || object.type}${state.selectedIds.length > 1 ? ` (${state.selectedIds.length})` : ""}`
-    : "Kein Objekt ausgewählt";
-  if (!object || !renderFields) return;
-  const bounds = objBounds(object);
-  $("prop-name").value = object.name || object.type;
-  $("prop-x").value = Math.round(bounds.x);
-  $("prop-y").value = Math.round(bounds.y);
-  $("prop-w").value = Math.round(bounds.w);
-  $("prop-h").value = Math.round(bounds.h);
-  $("prop-rotation").value = object.rotation || 0;
-  $("rotation-out").textContent = `${Math.round(object.rotation || 0)}°`;
-  $("prop-fill").value = validColor(object.fill) && object.fill !== "transparent" ? object.fill : "#ffffff";
-  $("prop-stroke").value = validColor(object.stroke) && object.stroke !== "transparent" ? object.stroke : "#0f172a";
-  $("prop-stroke-width").value = object.strokeWidth ?? 2;
-  $("text-properties").classList.toggle("hidden", object.type !== "text");
-  if (object.type === "text") {
-    $("prop-text").value = object.text || "";
-    $("prop-font-size").value = object.fontSize || 32;
-    $("prop-font").value = object.font || "Arial";
-  }
-}
-
-function bindProperty(id, key, convert = value => value) {
-  $(id).addEventListener("change", () => {
-    const objects = getSelectedObjects();
-    if (!objects.length) return;
-    pushHistory();
-    const value = convert($(id).value);
-    objects.forEach(object => {
-      if (key === "rotation") object.rotation = value;
-      else object[key] = value;
-    });
-    render();
-    renderLayers();
-    showProperties();
-    scheduleSave();
-  });
-}
-
-bindProperty("prop-name", "name");
-bindProperty("prop-fill", "fill");
-bindProperty("prop-stroke", "stroke");
-bindProperty("prop-stroke-width", "strokeWidth", Number);
-bindProperty("prop-text", "text");
-bindProperty("prop-font-size", "fontSize", Number);
-bindProperty("prop-font", "font");
-
-["prop-x", "prop-y", "prop-w", "prop-h"].forEach(id => {
-  $(id).addEventListener("change", () => {
-    const objects = getSelectedObjects();
-    if (!objects.length) return;
-    pushHistory();
-    objects.forEach(object => {
-      const bounds = objBounds(object);
-      if (id === "prop-x") {
-        const dx = Number($(id).value) - bounds.x;
-        if (object.points) object.points = object.points.map(point => ({ x: point.x + dx, y: point.y }));
-        else if (object.type === "line") { object.x1 += dx; object.x2 += dx; }
-        else object.x = (object.x || 0) + dx;
-      }
-      if (id === "prop-y") {
-        const dy = Number($(id).value) - bounds.y;
-        if (object.points) object.points = object.points.map(point => ({ x: point.x, y: point.y + dy }));
-        else if (object.type === "line") { object.y1 += dy; object.y2 += dy; }
-        else object.y = (object.y || 0) + dy;
-      }
-      if (id === "prop-w") {
-        const width = clamp(Number($(id).value), 1, 100000);
-        object.w = width;
-        if (object.type === "line") object.x2 = object.x1 + width;
-      }
-      if (id === "prop-h") {
-        const height = clamp(Number($(id).value), 1, 100000);
-        object.h = height;
-        if (object.type === "line") object.y2 = object.y1 + height;
-      }
-    });
-    render();
-    renderLayers();
-    showProperties();
-    scheduleSave();
-  });
-});
-
-$("prop-rotation").addEventListener("input", () => {
-  const object = getSelected();
-  if (!object) return;
-  object.rotation = Number($("prop-rotation").value);
-  $("rotation-out").textContent = `${object.rotation}°`;
-  render();
-});
-$("prop-rotation").addEventListener("change", () => scheduleSave());
-
-$("prop-text").addEventListener("input", () => {
-  const object = getSelected();
-  if (object?.type === "text") {
-    object.text = $("prop-text").value;
-    render();
-    scheduleSave();
-  }
-});
-
-$("text-bold").onclick = () => toggleTextProperty("bold");
-$("text-italic").onclick = () => toggleTextProperty("italic");
-$("text-align").onclick = () => {
-  const object = getSelected();
-  if (object?.type !== "text") return;
-  pushHistory();
-  object.align = object.align === "center" ? "left" : "center";
-  render();
-  scheduleSave();
-};
-
-function toggleTextProperty(property) {
-  const object = getSelected();
-  if (object?.type !== "text") return;
-  pushHistory();
-  object[property] = !object[property];
-  render();
-  showProperties();
-  scheduleSave();
-}
-
-function renderLayers() {
-  const list = $("layers-list");
-  list.innerHTML = "";
-  [...state.layers].reverse().forEach(layer => {
-    const row = document.createElement("div");
-    row.className = `layer-row${layer.id === state.activeLayerId ? " selected" : ""}`;
-    const icon = document.createElement("span");
-    icon.textContent = layer.visible ? "◉" : "○";
-    icon.title = layer.visible ? "Ebene ausblenden" : "Ebene einblenden";
-    icon.style.cursor = "pointer";
-    icon.onclick = event => {
-      event.stopPropagation();
-      pushHistory();
-      layer.visible = !layer.visible;
-      render();
-      renderLayers();
-      scheduleSave();
-    };
-    const label = document.createElement("span");
-    label.textContent = layer.name;
-    label.style.flex = "1";
-    row.append(icon, label);
-    row.onclick = () => {
-      state.activeLayerId = layer.id;
-      state.selectedIds = [];
-      state.selected = null;
-      render();
-      renderLayers();
-      showProperties();
-    };
-    list.append(row);
-  });
-  const active = getLayer(state.activeLayerId);
-  $("layer-opacity").value = Math.round((active?.opacity ?? 1) * 100);
-  $("layer-opacity").disabled = !active;
-}
-
-$("layer-add").onclick = () => {
-  pushHistory();
-  const layer = { id: uid("layer"), name: `Ebene ${state.layers.length + 1}`, visible: true, locked: false, opacity: 1 };
-  state.layers.push(layer);
-  state.activeLayerId = layer.id;
-  state.selectedIds = [];
-  state.selected = null;
-  render();
-  renderLayers();
-  showProperties();
-  scheduleSave();
-  toast("Neue Ebene erstellt");
-};
-
-$("layer-rename").onclick = () => {
-  const layer = getLayer(state.activeLayerId);
-  if (!layer) return;
-  const name = prompt("Ebenenname:", layer.name);
-  if (name?.trim()) {
-    pushHistory();
-    layer.name = name.trim().slice(0, 80);
-    renderLayers();
-    scheduleSave();
-  }
-};
-
-$("layer-delete").onclick = () => {
-  const layer = getLayer(state.activeLayerId);
-  if (!layer) return;
-  if (state.layers.length === 1) {
-    pushHistory();
-    state.objects = [];
-    state.selectedIds = [];
-    state.selected = null;
-  } else {
-    pushHistory();
-    state.objects = state.objects.filter(object => object.layerId !== layer.id);
-    state.layers = state.layers.filter(item => item.id !== layer.id);
-    state.activeLayerId = state.layers[0].id;
-    state.selectedIds = [];
-    state.selected = null;
-  }
-  render();
-  renderLayers();
-  showProperties();
-  scheduleSave();
-  toast("Ebene gelöscht");
-};
-
-$("layer-duplicate").onclick = () => {
-  const source = getLayer(state.activeLayerId);
-  if (!source) return;
-  pushHistory();
-  const copy = { ...clone(source), id: uid("layer"), name: `${source.name} Kopie` };
-  const sourceObjects = state.objects.filter(object => object.layerId === source.id);
-  const duplicatedIds = [];
-  sourceObjects.forEach(object => {
-    const duplicate = clone(object);
-    duplicate.id = uid("object");
-    duplicate.name = `${duplicate.name || duplicate.type} Kopie`;
-    duplicate.layerId = copy.id;
-    duplicate.x = (duplicate.x || 0) + 18;
-    duplicate.y = (duplicate.y || 0) + 18;
-    if (duplicate.points) duplicate.points = duplicate.points.map(point => ({ x: point.x + 18, y: point.y + 18 }));
-    if (duplicate.type === "line") {
-      duplicate.x1 += 18; duplicate.y1 += 18; duplicate.x2 += 18; duplicate.y2 += 18;
-    }
-    state.objects.push(duplicate);
-    duplicatedIds.push(duplicate.id);
-  });
-  const sourceIndex = state.layers.findIndex(layer => layer.id === source.id);
-  state.layers.splice(sourceIndex + 1, 0, copy);
-  state.activeLayerId = copy.id;
-  state.selectedIds = duplicatedIds;
-  state.selected = state.selectedIds[0] || null;
-  render();
-  renderLayers();
-  showProperties();
-  scheduleSave();
-};
-
-function moveActiveLayer(direction) {
-  const index = state.layers.findIndex(layer => layer.id === state.activeLayerId);
-  if (index < 0) return;
-  const next = index + direction;
-  if (next < 0 || next >= state.layers.length) return;
-  pushHistory();
-  [state.layers[index], state.layers[next]] = [state.layers[next], state.layers[index]];
-  render();
-  renderLayers();
-  scheduleSave();
-}
-
-$("layer-up").onclick = () => moveActiveLayer(1);
-$("layer-down").onclick = () => moveActiveLayer(-1);
-
-$("layer-opacity").addEventListener("input", () => {
-  const layer = getLayer(state.activeLayerId);
-  if (!layer) return;
-  layer.opacity = Number($("layer-opacity").value) / 100;
-  render();
-});
-$("layer-opacity").addEventListener("change", () => {
-  pushHistory();
-  scheduleSave();
-});
-
-function deleteSelected() {
-  const objects = getSelectedObjects();
-  if (!objects.length) return;
-  pushHistory();
-  const ids = new Set(objects.map(object => object.id));
-  state.objects = state.objects.filter(object => !ids.has(object.id));
-  state.selectedIds = [];
-  state.selected = null;
-  render();
-  renderLayers();
-  showProperties();
-  scheduleSave();
-}
-
-$("delete-object").onclick = deleteSelected;
-
-function insert(type) {
-  if (type === "image") {
-    $("generic-image-upload").click();
-    return;
-  }
-  if (type === "text") {
-    addObject({ type: "text", name: "Text", x: 80, y: 80, w: 300, h: 70, text: "Dein Text", fontSize: 36, fill: "#0f172a", color: "#0f172a", strokeWidth: 0 });
-  } else if (type === "rect") {
-    addObject({ type: "rect", name: "Rechteck", x: 80, y: 80, w: 180, h: 110 });
-  } else if (type === "ellipse") {
-    addObject({ type: "ellipse", name: "Ellipse", x: 100, y: 100, w: 130, h: 130 });
-  } else if (type === "triangle") {
-    addObject({
-      type: "triangle",
-      name: "Dreieck",
-      points: [{ x: 160, y: 80 }, { x: 220, y: 200 }, { x: 100, y: 200 }],
-      closed: true
-    });
-  }
-}
-
-$("insert-text").onclick = () => insert("text");
-$("insert-rect").onclick = () => insert("rect");
-$("insert-ellipse").onclick = () => insert("ellipse");
-$("insert-image").onclick = () => insert("image");
-
-function handleImage(file, sanitizedSvg = false) {
-  if (!file) return;
-  if (file.size > 20 * 1024 * 1024) {
-    toast("Bild zu groß (Maximum: 20 MB).");
-    return;
-  }
-  if ((file.type === "image/svg+xml" || /\.svg$/i.test(file.name)) && !sanitizedSvg) {
-    toast("SVG bitte über Importieren laden, damit aktive Inhalte entfernt werden.");
-    return;
-  }
-  const reader = new FileReader();
-  reader.onerror = () => toast("Bilddatei konnte nicht gelesen werden.");
-  reader.onload = () => {
-    const image = new Image();
-    image.onerror = () => toast("Datei ist kein unterstütztes, lesbares Bild.");
-    image.onload = () => {
-      if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth > 12000 || image.naturalHeight > 12000) {
-        toast("Ungültige oder zu große Bildabmessungen.");
-        return;
-      }
-      let src = reader.result;
-      if (sanitizedSvg) {
-        const scale = Math.min(1, 4096 / image.naturalWidth, 4096 / image.naturalHeight);
-        const raster = document.createElement("canvas");
-        raster.width = Math.max(1, Math.floor(image.naturalWidth * scale));
-        raster.height = Math.max(1, Math.floor(image.naturalHeight * scale));
-        const rasterContext = raster.getContext("2d");
-        if (!rasterContext) {
-          toast("SVG konnte nicht gerastert werden.");
-          return;
-        }
-        rasterContext.drawImage(image, 0, 0, raster.width, raster.height);
-        src = raster.toDataURL("image/png");
-      }
-      const maxW = canvas.width * 0.65;
-      const maxH = canvas.height * 0.65;
-      const scale = Math.min(maxW / image.naturalWidth, maxH / image.naturalHeight, 1);
-      addObject({
-        type: "image",
-        name: String(file.name || "Bild").slice(0, 160),
-        x: (canvas.width - image.naturalWidth * scale) / 2,
-        y: (canvas.height - image.naturalHeight * scale) / 2,
-        w: image.naturalWidth * scale,
-        h: image.naturalHeight * scale,
-        src,
-        fill: "transparent",
-        strokeWidth: 0
-      });
-    };
-    image.src = reader.result;
-  };
-  reader.readAsDataURL(file);
-  if ($("image-upload")) $("image-upload").value = "";
-  if ($("generic-image-upload")) $("generic-image-upload").value = "";
-}
-
-$("image-upload").onchange = event => handleImage(event.target.files[0]);
-$("generic-image-upload").onchange = event => handleImage(event.target.files[0]);
-
-$("fill-color").oninput = () => {
-  state.fill = $("fill-color").value;
-  const objects = getSelectedObjects();
-  if (objects.length) {
-    pushHistory();
-    objects.forEach(object => {
-      object.fill = state.fill;
-      if (object.type === "text") object.color = state.fill;
-    });
-    render();
-    scheduleSave();
-  }
-};
-$("stroke-color").oninput = () => {
-  state.stroke = $("stroke-color").value;
-  const objects = getSelectedObjects();
-  if (objects.length) {
-    pushHistory();
-    objects.forEach(object => object.stroke = state.stroke);
-    render();
-    scheduleSave();
-  }
-};
-$("stroke-width").oninput = () => {
-  state.strokeWidth = Number($("stroke-width").value);
-  $("stroke-width-out").value = state.strokeWidth;
-};
-$("opacity").oninput = () => {
-  state.opacity = Number($("opacity").value) / 100;
-  $("opacity-out").value = `${$("opacity").value}%`;
-};
-$("swap-colors").onclick = () => {
-  const fill = $("fill-color").value;
-  $("fill-color").value = $("stroke-color").value;
-  $("stroke-color").value = fill;
-  state.fill = $("fill-color").value;
-  state.stroke = $("stroke-color").value;
-};
-$("grid-toggle").onclick = () => {
-  state.grid = !state.grid;
-  $("grid-toggle").classList.toggle("active", state.grid);
-  $("grid-toggle").setAttribute("aria-pressed", String(state.grid));
-  render();
-};
-$("guides-toggle").onclick = () => {
-  state.guides = !state.guides;
-  $("guides-toggle").classList.toggle("active", state.guides);
-  $("guides-toggle").setAttribute("aria-pressed", String(state.guides));
-  render();
-};
-
-function setZoom(zoom) {
-  state.zoom = clamp(zoom, 0.15, 3);
-  resizeCanvas();
-  render();
-}
-$("zoom-select").onchange = () => setZoom(Number($("zoom-select").value) / 100);
-$("fit-btn").onclick = () => setZoom(Math.min(1, (scroll.clientWidth - 70) / state.page.w));
-if ($("zoom-out")) $("zoom-out").onclick = () => setZoom(state.zoom - 0.25);
-if ($("zoom-in")) $("zoom-in").onclick = () => setZoom(state.zoom + 0.25);
-
-const formats = {
-  A0: [841, 1189], A1: [594, 841], A2: [420, 594],
-  A3: [297, 420], A4: [210, 297], A5: [148, 210],
-  A6: [105, 148], A7: [74, 105]
-};
-
-$("paper-format").onchange = () => {
-  const format = $("paper-format").value;
-  if (formats[format]) {
-    $("paper-width").value = formats[format][0];
-    $("paper-height").value = formats[format][1];
-  }
-};
-$("orientation").onchange = () => {
-  const width = $("paper-width");
-  const height = $("paper-height");
-  if ($("orientation").value === "landscape" && Number(width.value) < Number(height.value)) {
-    [width.value, height.value] = [height.value, width.value];
-  }
-  if ($("orientation").value === "portrait" && Number(width.value) > Number(height.value)) {
-    [width.value, height.value] = [height.value, width.value];
-  }
-};
-
-function setPaper(name, mmW, mmH) {
-  pushHistory();
-  state.page = {
-    ...state.page,
-    name,
-    w: Math.round(mmToPx(mmW)),
-    h: Math.round(mmToPx(mmH)),
-    mmW,
-    mmH
-  };
-  resizeCanvas();
-  render();
-  scheduleSave();
-}
-
-$("apply-paper").onclick = () => {
-  const width = Number($("paper-width").value);
-  const height = Number($("paper-height").value);
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 || width > 3000 || height > 3000) {
-    toast("Bitte gültige Papiermaße eingeben.");
-    return;
-  }
-  const format = $("paper-format").value;
-  setPaper(format === "custom" ? "Benutzerdefiniert" : format, width, height);
-  state.page.bleed = Number($("bleed").value) || 0;
-  toast("Dokumentformat übernommen.");
-};
-$("page-color").oninput = () => {
-  state.page.bg = $("page-color").value;
-  render();
-  scheduleSave();
-};
-
-$("add-page").onclick = () => {
-  commitCurrentPage();
-  const page = {
-    name: state.page.name,
-    w: state.page.w,
-    h: state.page.h,
-    mmW: state.page.mmW,
-    mmH: state.page.mmH,
-    bg: state.page.bg,
-    bleed: state.page.bleed,
-    objects: [],
-    layers: [{ id: uid("layer"), name: "Ebene 1", visible: true, locked: false, opacity: 1 }],
-    activeLayerId: null
-  };
-  page.activeLayerId = page.layers[0].id;
-  state.pages.push(page);
-  switchPage(state.pages.length - 1);
-  toast("Neue Seite erstellt.");
-};
-
-function switchPage(index) {
-  if (index < 0 || index >= state.pages.length) return;
-  commitCurrentPage();
-  state.pageIndex = index;
-  const page = state.pages[index];
-  state.page = clone({
-    name: page.name,
-    w: page.w,
-    h: page.h,
-    mmW: page.mmW,
-    mmH: page.mmH,
-    bg: page.bg || "#ffffff",
-    bleed: page.bleed || 0
-  });
-  state.objects = clone(page.objects || []);
-  state.layers = clone(page.layers || []);
-  ensureDefaultLayer();
-  state.activeLayerId = page.activeLayerId && state.layers.some(layer => layer.id === page.activeLayerId)
-    ? page.activeLayerId
-    : state.layers[0].id;
-  state.selectedIds = [];
-  state.selected = null;
-  imageCache.clear();
-  resizeCanvas();
-  render();
-  renderLayers();
-  showProperties();
-  scheduleSave();
-}
-
-function exportFilename(extension) {
-  const name = $("project-name").value.trim()
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
-    .replace(/[. ]+$/, "")
-    .replace(/^\.+/, "") || "design";
-  return `${name}.${extension}`;
-}
-
-function pageDimensionsMm() {
-  const width = Number(state.page.mmW);
-  const height = Number(state.page.mmH);
-  return {
-    width: Number.isFinite(width) && width > 0 && width <= 3000 ? width : state.page.w * 25.4 / 96,
-    height: Number.isFinite(height) && height > 0 && height <= 3000 ? height : state.page.h * 25.4 / 96
-  };
-}
-
-function download(blob, name) {
-  if (!(blob instanceof Blob) || blob.size === 0) throw new Error("Die Exportdatei ist leer.");
-  let url;
-  try {
-    url = URL.createObjectURL(blob);
-  } catch (error) {
-    throw new Error(`Dateidownload konnte nicht erstellt werden: ${error.message}`);
-  }
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.hidden = true;
-  document.body.append(link);
-  try {
-    link.click();
-  } catch (error) {
-    URL.revokeObjectURL(url);
-    throw new Error(`Dateidownload konnte nicht gestartet werden: ${error.message}`);
-  } finally {
-    link.remove();
-  }
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
-}
-
-async function createExportCanvas() {
-  const output = document.createElement("canvas");
-  output.width = state.page.w;
-  output.height = state.page.h;
-  const outputContext = output.getContext("2d");
-  if (!outputContext) throw new Error("Die Export-Zeichenfläche konnte nicht erstellt werden.");
-  const images = state.objects.filter(object => object.visible !== false && object.type === "image" && object.src);
-  await Promise.all(images.map(async object => {
-    let image = imageCache.get(object.id);
-    if (!image) {
-      image = new Image();
-      image.src = object.src;
-      imageCache.set(object.id, image);
-    }
-    try {
-      await image.decode();
-    } catch (error) {
-      throw new Error(`Bild „${object.name || "Unbenannt"}“ konnte nicht geladen werden: ${error.message}`);
-    }
-  }));
-  outputContext.fillStyle = state.page.bg;
-  outputContext.fillRect(0, 0, output.width, output.height);
-  state.objects.forEach(object => drawObject(outputContext, object));
-  return output;
-}
-
-async function exportImage(type) {
-  const mime = { png: "image/png", jpg: "image/jpeg", webp: "image/webp" }[type];
-  if (!mime) throw new Error("Dieses Bildformat wird nicht unterstützt.");
-  const output = await createExportCanvas();
-  const blob = await new Promise((resolve, reject) => {
-    try {
-      output.toBlob(result => result ? resolve(result) : reject(new Error("Der Browser konnte das Bild nicht codieren.")), mime, type === "png" ? undefined : 0.94);
-    } catch (error) {
-      reject(error);
-    }
-  });
-  if (blob.type !== mime) throw new Error(`Der Browser unterstützt ${type.toUpperCase()} nicht.`);
-  download(blob, exportFilename(type));
-  toast(`${type.toUpperCase()}-Export heruntergeladen (${output.width} × ${output.height} px).`);
-}
-
-async function exportPDF() {
-  const output = await createExportCanvas();
-  const jpeg = await new Promise((resolve, reject) => {
-    try {
-      output.toBlob(blob => blob ? resolve(blob) : reject(new Error("Der Browser konnte das PDF-Bild nicht codieren.")), "image/jpeg", 0.98);
-    } catch (error) {
-      reject(error);
-    }
-  });
-  if (jpeg.type !== "image/jpeg") throw new Error("Der Browser unterstützt die PDF-Bildcodierung nicht.");
-  const dimensions = pageDimensionsMm();
-  const pageWidth = dimensions.width * 72 / 25.4;
-  const pageHeight = dimensions.height * 72 / 25.4;
-  const pdf = await createImagePdf(jpeg, output.width, output.height, pageWidth, pageHeight);
-  download(pdf, exportFilename("pdf"));
-  toast(`PDF heruntergeladen (${output.width} × ${output.height} px).`);
-}
-
-async function createImagePdf(jpeg, width, height, pageWidth, pageHeight) {
-  const imageBytes = new Uint8Array(await jpeg.arrayBuffer());
-  const encode = text => new TextEncoder().encode(text);
-  const concat = parts => {
-    const size = parts.reduce((total, part) => total + part.length, 0);
-    const result = new Uint8Array(size);
-    let offset = 0;
-    parts.forEach(part => {
-      result.set(part, offset);
-      offset += part.length;
-    });
-    return result;
-  };
-  const content = encode(`q\n${pageWidth.toFixed(3)} 0 0 ${pageHeight.toFixed(3)} 0 0 cm\n/Im0 Do\nQ`);
-  const imageObject = concat([
-    encode(`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${imageBytes.length} >>\nstream\n`),
-    imageBytes,
-    encode("\nendstream")
-  ]);
-  const contentObject = concat([
-    encode(`<< /Length ${content.length} >>\nstream\n`),
-    content,
-    encode("\nendstream")
-  ]);
-  const objects = [
-    encode("<< /Type /Catalog /Pages 2 0 R >>"),
-    encode("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
-    encode(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth.toFixed(3)} ${pageHeight.toFixed(3)}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`),
-    imageObject,
-    contentObject
-  ];
-  const chunks = [encode("%PDF-1.4\n")];
-  const offsets = [0];
-  let byteOffset = chunks[0].length;
-  objects.forEach((object, index) => {
-    offsets.push(byteOffset);
-    const prefix = encode(`${index + 1} 0 obj\n`);
-    const suffix = encode("\nendobj\n");
-    chunks.push(prefix, object, suffix);
-    byteOffset += prefix.length + object.length + suffix.length;
-  });
-  const xrefOffset = byteOffset;
-  const xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}`;
-  chunks.push(encode(`${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`));
-  return new Blob(chunks, { type: "application/pdf" });
-}
-
-function saveProject() {
-  try {
-    commitCurrentPage();
-    const data = {
-      version: 4,
-      name: $("project-name").value,
-      page: state.page,
-      pages: state.pages,
-      pageIndex: state.pageIndex,
-      objects: state.objects,
-      layers: state.layers,
-      activeLayerId: state.activeLayerId
-    };
-    download(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), exportFilename("kreativestudio"));
-    markSaved();
-  } catch (error) {
-    toast(`Speichern fehlgeschlagen: ${error.message}`);
-  }
-}
-
-function exportSVG() {
-  const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"
-  })[character]);
-  const dimensions = pageDimensionsMm();
-  const parts = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${dimensions.width}mm" height="${dimensions.height}mm" viewBox="0 0 ${canvas.width} ${canvas.height}">`,
-    `<rect width="100%" height="100%" fill="${escape(state.page.bg)}"/>`
-  ];
-  state.objects.forEach(object => {
-    if (!object.visible) return;
-    if (object.type === "rect") {
-      parts.push(`<rect x="${object.x}" y="${object.y}" width="${object.w}" height="${object.h}" fill="${escape(object.fill)}" stroke="${escape(object.stroke)}" stroke-width="${object.strokeWidth || 0}"/>`);
-    } else if (object.type === "ellipse") {
-      parts.push(`<ellipse cx="${object.x + object.w / 2}" cy="${object.y + object.h / 2}" rx="${object.w / 2}" ry="${object.h / 2}" fill="${escape(object.fill)}" stroke="${escape(object.stroke)}" stroke-width="${object.strokeWidth || 0}"/>`);
-    } else if (object.type === "line") {
-      parts.push(`<line x1="${object.x1}" y1="${object.y1}" x2="${object.x2}" y2="${object.y2}" stroke="${escape(object.stroke)}" stroke-width="${object.strokeWidth || 0}"/>`);
-    } else if (object.type === "text") {
-      parts.push(`<text x="${object.x}" y="${object.y + (object.fontSize || 32)}" font-family="${escape(object.font || "Arial")}" font-size="${object.fontSize || 32}" fill="${escape(object.color || object.fill)}">${escape(object.text)}</text>`);
-    } else if (object.type === "image") {
-      parts.push(`<image href="${escape(object.src)}" x="${object.x}" y="${object.y}" width="${object.w}" height="${object.h}"/>`);
-    } else if (object.points?.length) {
-      const points = object.points.map(point => `${point.x},${point.y}`).join(" ");
-      parts.push(`<polygon points="${points}" fill="${escape(object.fill || "transparent")}" stroke="${escape(object.stroke)}" stroke-width="${object.strokeWidth || 0}"/>`);
-    }
-  });
-  parts.push("</svg>");
-  download(new Blob(parts, { type: "image/svg+xml" }), "design.svg");
-  toast("SVG heruntergeladen.");
-}
-
-async function doExport(format) {
-  try {
-    if (["png", "jpg", "webp"].includes(format)) await exportImage(format);
-    else if (format === "pdf") await exportPDF();
-    else if (format === "svg") exportSVG();
-    else if (format === "html") {
-      const output = await createExportCanvas();
-      const html = `<!doctype html><meta charset="utf-8"><title>${escapeXML($("project-name").value)}</title><img style="max-width:100%;height:auto" src="${output.toDataURL("image/png")}">`;
-      download(new Blob([html], { type: "text/html" }), "design.html");
-    } else if (format === "txt") {
-      const text = state.objects.filter(object => object.type === "text").map(object => object.text).join("\n\n");
-      download(new Blob([text], { type: "text/plain;charset=utf-8" }), "design.txt");
-    } else if (format === "rtf") {
-      const text = state.objects.filter(object => object.type === "text").map(object => object.text).join("\n\n")
-        .replace(/[\\{}]/g, "\\$&").replace(/\n/g, "\\par ");
-      download(new Blob([`{\\rtf1\\ansi\\deff0 ${text}}`], { type: "application/rtf" }), "design.rtf");
-    } else {
-      throw new Error(`Unbekanntes Exportformat: ${format}`);
-    }
-  } catch (error) {
-    console.error("KreativeStudio-Export fehlgeschlagen:", error);
-    toast(`Export fehlgeschlagen: ${error.message || "Unbekannter Fehler"}`);
-  }
-}
-
-function escapeXML(value) {
-  return String(value).replace(/[&<>"']/g, character => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"
-  })[character]);
-}
-
-$("export-top").onclick = () => {
-  const menu = [
-    ["PNG-Bild", "png"], ["JPG-Bild", "jpg"], ["WebP-Bild", "webp"],
-    ["SVG-Datei", "svg"], ["PDF-Datei", "pdf"], ["HTML-Datei", "html"],
-    ["Reiner Text", "txt"], ["RTF für Pages", "rtf"]
-  ];
-  showMenu(menu.map(([label, format]) => ({ label, run: () => doExport(format) })));
-};
-
-function showMenu(items) {
-  const popover = $("menu-popover");
-  popover.innerHTML = "";
-  items.forEach(item => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = item.label;
-    button.onclick = () => {
-      popover.classList.add("hidden");
-      item.run();
-    };
-    popover.append(button);
-  });
-  popover.classList.remove("hidden");
-}
-
-const menuItems = {
-  file: [["Neues Design", "new"], ["Projekt öffnen…", "open"], ["Letzte Autosicherung öffnen", "autosave"], ["Projekt speichern", "save"], ["Bild importieren", "image"], ["Exportieren…", "export"], ["Seitenübersicht", "pages"]],
-  edit: [["Rückgängig", "undo"], ["Wiederholen", "redo"], ["Duplizieren", "duplicate"], ["Löschen", "delete"]],
-  object: [["Nach vorn", "up"], ["Nach hinten", "down"], ["Textfeld hinzufügen", "text"], ["Rechteck hinzufügen", "rect"], ["Ellipse hinzufügen", "ellipse"], ["Dreieck hinzufügen", "triangle"]],
-  view: [["Raster ein/aus", "grid"], ["Hilfslinien ein/aus", "guides"], ["Ans Seite anpassen", "fit"]]
-};
-
-document.querySelectorAll("[data-menu]").forEach(button => {
-  button.onclick = () => {
-    showMenu(menuItems[button.dataset.menu].map(([label, action]) => ({
-      label,
-      run: () => menuAction(action)
-    })));
-  };
-});
-
-function menuAction(action) {
-  if (action === "new") {
-    if (confirm("Neues Design beginnen? Nicht gespeicherte Änderungen gehen verloren.")) {
-      pushHistory();
-      state.objects = [];
-      state.layers = [{ id: uid("layer"), name: "Ebene 1", visible: true, locked: false, opacity: 1 }];
-      state.activeLayerId = state.layers[0].id;
-      state.selectedIds = [];
-      state.selected = null;
-      render();
-      renderLayers();
-      showProperties();
-      scheduleSave();
-    }
-  } else if (action === "open") $("project-upload").click();
-  else if (action === "autosave") openAutosavedProject();
-  else if (action === "save") saveProject();
-  else if (action === "image") insert("image");
-  else if (action === "export") $("export-top").click();
-  else if (action === "pages") {
-    commitCurrentPage();
-    const choice = prompt("Zu welcher Seite wechseln?\n" + state.pages.map((page, index) => `${index + 1}: ${page.name}`).join("\n"), String(state.pageIndex + 1));
-    if (choice !== null) switchPage(Number(choice) - 1);
-  } else if (action === "undo") undo();
-  else if (action === "redo") redo();
-  else if (action === "duplicate") duplicateSelected();
-  else if (action === "delete") deleteSelected();
-  else if (action === "up") moveSelectedLayer(1);
-  else if (action === "down") moveSelectedLayer(-1);
-  else if (action === "text") insert("text");
-  else if (action === "rect") insert("rect");
-  else if (action === "ellipse") insert("ellipse");
-  else if (action === "triangle") insert("triangle");
-  else if (action === "grid") $("grid-toggle").click();
-  else if (action === "guides") $("guides-toggle").click();
-  else if (action === "fit") $("fit-btn").click();
-}
-
-function duplicateSelected() {
-  const objects = getSelectedObjects();
-  if (!objects.length) return;
-  pushHistory();
-  const duplicates = [];
-  objects.forEach(source => {
-    const copy = clone(source);
-    copy.id = uid("object");
-    copy.name = `${source.name || source.type} Kopie`;
-    copy.x = (copy.x || 0) + 18;
-    copy.y = (copy.y || 0) + 18;
-    if (copy.points) copy.points = copy.points.map(point => ({ x: point.x + 18, y: point.y + 18 }));
-    if (copy.type === "line") {
-      copy.x1 += 18; copy.y1 += 18; copy.x2 += 18; copy.y2 += 18;
-    }
-    state.objects.push(copy);
-    duplicates.push(copy.id);
-  });
-  state.selectedIds = duplicates;
-  state.selected = duplicates[0] || null;
-  render();
-  renderLayers();
-  showProperties();
-  scheduleSave();
-}
-
-function moveSelectedLayer(direction) {
-  const objects = getSelectedObjects();
-  if (!objects.length) return;
-  pushHistory();
-  objects.forEach(object => {
-    const index = state.objects.indexOf(object);
-    const next = clamp(index + direction, 0, state.objects.length - 1);
-    [state.objects[index], state.objects[next]] = [state.objects[next], state.objects[index]];
-  });
-  render();
-  renderLayers();
-  scheduleSave();
-}
-
-$("tool-grid").addEventListener("click", event => {
-  const button = event.target.closest("button[data-tool]");
-  if (button) setTool(button.dataset.tool);
-});
-
-document.addEventListener("keydown", event => {
-  if (event.target.matches("input, textarea, select, [contenteditable=true]")) return;
-  const key = event.key.toLowerCase();
-  const modifier = event.ctrlKey || event.metaKey;
-  if (modifier && key === "z") {
-    event.preventDefault();
-    event.shiftKey ? redo() : undo();
-    return;
-  }
-  if (modifier && key === "y") {
-    event.preventDefault();
-    redo();
-    return;
-  }
-  if (modifier && key === "s") {
-    event.preventDefault();
-    saveProject();
-    return;
-  }
-  if (modifier && key === "d") {
-    event.preventDefault();
-    duplicateSelected();
-    return;
-  }
-  if (key === "delete" || key === "backspace") {
-    event.preventDefault();
-    deleteSelected();
-    return;
-  }
-  const shortcuts = {
-    v: "select", m: "move", h: "hand", t: "text", r: "rect",
-    o: "ellipse", l: "line", p: "pen", b: "bezier", i: "eyedropper",
-    e: "eraser", c: "comment"
-  };
-  if (shortcuts[key]) setTool(shortcuts[key]);
-  if (key === "x") $("swap-colors").click();
-});
-
-document.addEventListener("click", event => {
-  if (!event.target.closest(".main-menu")) $("menu-popover").classList.add("hidden");
-});
-
-$("canvas-area").addEventListener("dragover", event => {
-  event.preventDefault();
-  $("canvas-area").classList.add("dragover");
-});
-$("canvas-area").addEventListener("dragleave", () => $("canvas-area").classList.remove("dragover"));
-$("canvas-area").addEventListener("drop", event => {
-  event.preventDefault();
-  $("canvas-area").classList.remove("dragover");
-  for (const file of event.dataTransfer.files) {
-    if (file.type.startsWith("image/")) handleImage(file);
-  }
-});
-
-document.querySelectorAll(".right-tab").forEach(button => {
-  button.onclick = () => {
-    document.querySelectorAll(".right-tab").forEach(tab => {
-      tab.classList.toggle("active", tab === button);
-      tab.setAttribute("aria-selected", String(tab === button));
-    });
-    ["properties", "layers", "document"].forEach(name => {
-      $(name + "-tab").classList.toggle("hidden", name !== button.dataset.tab);
-    });
-  };
-});
-
-$("save-btn").onclick = saveProject;
-
-function validateProjectData(data) {
-  if (!data || typeof data !== "object") throw new Error("Ungültige Projektdatei.");
-  if (!data.page || !Array.isArray(data.objects)) throw new Error("Ungültige Projektstruktur.");
-  if (!Number.isFinite(data.page.w) || !Number.isFinite(data.page.h) ||
-      data.page.w < 64 || data.page.h < 64 || data.page.w > 6000 || data.page.h > 6000) {
-    throw new Error("Ungültige Seitengröße.");
-  }
-  if (data.objects.length > 5000) throw new Error("Zu viele Objekte (Maximum 5.000).");
-  const allowedTypes = new Set(["rect", "ellipse", "line", "text", "pen", "pencil", "path", "polygon", "triangle", "freeShape", "gradient", "image", "comment"]);
-  data.objects.forEach(object => {
-    if (!object || !allowedTypes.has(object.type)) throw new Error("Unbekannter Objekttyp.");
-    for (const key of ["x", "y", "w", "h", "x1", "y1", "x2", "y2", "rotation", "strokeWidth", "fontSize", "opacity"]) {
-      if (object[key] !== undefined && (!Number.isFinite(Number(object[key])) || Math.abs(Number(object[key])) > 100000)) {
-        throw new Error("Ungültige Objektkoordinaten.");
-      }
-    }
-    if (object.type === "image") {
-      if (typeof object.src !== "string" || !/^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(object.src)) {
-        throw new Error("Ungültige eingebettete Bildquelle.");
-      }
-      if (object.src.length > 18_000_000) throw new Error("Eingebettetes Bild ist zu groß.");
-    }
-  });
-  return data;
-}
-
-$("project-upload").onchange = event => {
-  const file = event.target.files[0];
-  if (!file) return;
-  if (file.size > 30 * 1024 * 1024) {
-    toast("Projektdatei zu groß (Maximum: 30 MB).");
-    event.target.value = "";
-    return;
-  }
-  const reader = new FileReader();
-  reader.onerror = () => toast("Projektdatei konnte nicht gelesen werden.");
-  reader.onload = () => {
-    try {
-      const data = validateProjectData(JSON.parse(reader.result));
-      state.page = clone(data.page);
-      state.pages = clone(data.pages?.length ? data.pages : [{ ...clone(data.page), objects: clone(data.objects), layers: clone(data.layers || []) }]);
-      state.pageIndex = clamp(Number(data.pageIndex) || 0, 0, state.pages.length - 1);
-      state.objects = clone(data.objects);
-      state.layers = clone(data.layers?.length ? data.layers : []);
-      ensureDefaultLayer();
-      state.activeLayerId = data.activeLayerId && state.layers.some(layer => layer.id === data.activeLayerId)
-        ? data.activeLayerId
-        : state.layers[0].id;
-      state.history = Array.isArray(data.history) ? data.history.slice(-100) : [];
-      state.future = Array.isArray(data.future) ? data.future.slice(-100) : [];
-      state.selectedIds = [];
-      state.selected = null;
-      $("project-name").value = String(data.name || file.name).slice(0, 160);
-      imageCache.clear();
-      resizeCanvas();
-      render();
-      renderLayers();
-      showProperties();
-      updateUndoButtons();
-      scheduleSave();
-      toast("Projekt geöffnet.");
-    } catch (error) {
-      toast(`Projektdatei abgelehnt: ${error.message}`);
-    }
-  };
-  reader.readAsText(file);
-  event.target.value = "";
-};
-
-function openAutosavedProject() {
-  try {
-    const saved = localStorage.getItem("kreativestudio-project") || localStorage.getItem("agentenstudio-project");
-    if (!saved) {
-      toast("Keine Autosicherung gefunden.");
-      return;
-    }
-    const data = validateProjectData(JSON.parse(saved));
-    state.page = clone(data.page);
-    state.pages = clone(data.pages?.length ? data.pages : [{ ...clone(data.page), objects: clone(data.objects), layers: clone(data.layers || []) }]);
-    state.pageIndex = clamp(Number(data.pageIndex) || 0, 0, state.pages.length - 1);
-    state.objects = clone(data.objects);
-    state.layers = clone(data.layers?.length ? data.layers : []);
-    ensureDefaultLayer();
-    state.activeLayerId = data.activeLayerId && state.layers.some(layer => layer.id === data.activeLayerId)
-      ? data.activeLayerId
-      : state.layers[0].id;
-    state.selectedIds = [];
-    state.selected = null;
-    $("project-name").value = String(data.name || "Wiederhergestelltes Design").slice(0, 160);
-    imageCache.clear();
-    resizeCanvas();
-    render();
-    renderLayers();
-    showProperties();
-    markSaved();
-    toast("Autosicherung geöffnet.");
-  } catch (error) {
-    toast(`Autosicherung konnte nicht geöffnet werden: ${error.message}`);
-  }
-}
-
-const importInput = document.createElement("input");
-importInput.type = "file";
-importInput.multiple = true;
-importInput.accept = ".png,.jpg,.jpeg,.webp,.svg,.pdf,.txt,.rtf,.docx,.pptx";
-importInput.hidden = true;
-document.body.append(importInput);
-
-function loadExternalScript(url) {
-  return new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = url;
-    script.onload = resolve;
-    script.onerror = () => reject(new Error("Externe Bibliothek konnte nicht geladen werden."));
-    document.head.append(script);
-  });
-}
-
-async function importFile(file) {
-  if (!file || file.size > 25 * 1024 * 1024) throw new Error("Datei fehlt oder überschreitet 25 MB.");
-  const extension = file.name.split(".").pop().toLowerCase();
-  if (["png", "jpg", "jpeg", "webp"].includes(extension)) {
-    handleImage(file);
-  } else if (extension === "svg") {
-    if (file.size > 5 * 1024 * 1024) throw new Error("SVG-Datei ist zu groß.");
-    const raw = await file.text();
-    const parsed = new DOMParser().parseFromString(raw, "image/svg+xml");
-    if (parsed.querySelector("parsererror") || parsed.documentElement.localName !== "svg") throw new Error("Ungültige SVG-Datei.");
-    parsed.querySelectorAll("script,foreignObject,iframe,object,embed,audio,video,animate,animateTransform,animateMotion,set").forEach(node => node.remove());
-    parsed.querySelectorAll("*").forEach(element => {
-      [...element.attributes].forEach(attribute => {
-        const name = attribute.name.toLowerCase();
-        const value = attribute.value.trim();
-        if (name.startsWith("on") || name === "xml:base" ||
-            ((name === "href" || name.endsWith(":href")) && !value.startsWith("#")) ||
-            /url\s*\(/i.test(value)) element.removeAttribute(attribute.name);
-      });
-    });
-    const safe = new XMLSerializer().serializeToString(parsed.documentElement);
-    handleImage(new File([new Blob([safe], { type: "image/svg+xml" })], file.name, { type: "image/svg+xml" }), true);
-  } else if (extension === "txt" || extension === "rtf") {
-    let text = await file.text();
-    if (extension === "rtf") {
-      text = text.replace(/\\par[d]?/g, "\n").replace(/\\'[0-9a-f]{2}/gi, "").replace(/\\[a-z]+-?\d* ?/gi, "").replace(/[{}]/g, "");
-    }
-    addObject({
-      type: "text", name: file.name, x: 55, y: 55,
-      w: Math.min(state.page.w - 110, 620),
-      h: Math.max(50, text.split("\n").length * 30),
-      text: text.slice(0, 100000), fontSize: 22,
-      fill: "#0f172a", color: "#0f172a", strokeWidth: 0
-    });
-  } else if (extension === "pdf") {
-    try {
-      if (!window.pdfjsLib) await loadExternalScript("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js");
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-      const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-      for (let number = 1; number <= Math.min(pdf.numPages, 30); number++) {
-        const page = await pdf.getPage(number);
-        const viewport = page.getViewport({ scale: 1.35 });
-        const temporaryCanvas = document.createElement("canvas");
-        temporaryCanvas.width = viewport.width;
-        temporaryCanvas.height = viewport.height;
-        await page.render({ canvasContext: temporaryCanvas.getContext("2d"), viewport }).promise;
-        const source = temporaryCanvas.toDataURL("image/png");
-        const image = new Image();
-        image.src = source;
-        await image.decode();
-        const scale = Math.min((state.page.w - 80) / image.width, (state.page.h - 80) / image.height, 1);
-        addObject({ type: "image", name: `PDF Seite ${number}`, x: 40, y: 40, w: image.width * scale, h: image.height * scale, src: source, fill: "transparent", strokeWidth: 0 });
-        if (number < Math.min(pdf.numPages, 30)) {
-          commitCurrentPage();
-          const nextPage = { ...clone(state.page), objects: [], layers: [{ id: uid("layer"), name: "Ebene 1", visible: true, locked: false, opacity: 1 }] };
-          nextPage.activeLayerId = nextPage.layers[0].id;
-          state.pages.push(nextPage);
-          state.pageIndex = state.pages.length - 1;
-          state.page = clone(nextPage);
-          state.objects = [];
-          state.layers = clone(nextPage.layers);
-          state.activeLayerId = nextPage.activeLayerId;
-          resizeCanvas();
-        }
-      }
-      toast(`PDF importiert: ${pdf.numPages} Seite(n), maximal 30.`);
-    } catch (error) {
-      toast(`PDF-Import nicht möglich: ${error.message}`);
-    }
-  } else if (extension === "docx") {
-    try {
-      if (!window.mammoth) await loadExternalScript("https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js");
-      const result = await window.mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
-      addObject({ type: "text", name: file.name, x: 55, y: 55, w: Math.min(state.page.w - 110, 620), h: Math.max(50, result.value.split("\n").length * 30), text: result.value.slice(0, 100000), fontSize: 22, fill: "#0f172a", color: "#0f172a", strokeWidth: 0 });
-    } catch (error) {
-      toast(`DOCX-Import nicht möglich: ${error.message}`);
-    }
-  } else if (extension === "pptx") {
-    toast("PPTX wird nicht strukturerhaltend importiert.");
-  } else {
-    toast("Dieses Dateiformat wird nicht unterstützt.");
-  }
-}
-
-importInput.onchange = async event => {
-  for (const file of event.target.files) {
-    try {
-      await importFile(file);
-    } catch (error) {
-      toast(`${file.name}: ${error.message}`);
-    }
-  }
-  event.target.value = "";
-};
-
-const importButton = document.createElement("button");
-importButton.type = "button";
-importButton.textContent = "Importieren";
-importButton.className = "button-like";
-importButton.onclick = () => importInput.click();
-document.querySelector(".context-actions")?.append(importButton);
-
-function init() {
-  const firstLayer = { id: uid("layer"), name: "Ebene 1", visible: true, locked: false, opacity: 1 };
-  state.layers = [firstLayer];
-  state.activeLayerId = firstLayer.id;
-  state.pages = [{
-    name: "A4",
-    w: 794,
-    h: 1123,
-    mmW: 210,
-    mmH: 297,
-    bg: "#ffffff",
-    bleed: 3,
-    objects: [],
-    layers: clone(state.layers),
-    activeLayerId: firstLayer.id
-  }];
-  state.pageIndex = 0;
-  state.page = clone({
-    name: "A4", w: 794, h: 1123, mmW: 210, mmH: 297, bg: "#ffffff", bleed: 3
-  });
-  state.objects = [];
-  resizeCanvas();
-  render();
-  renderLayers();
-  showProperties();
-  updateUndoButtons();
-  setTool("select");
-  $("page-color").value = state.page.bg;
-  $("paper-width").value = state.page.mmW;
-  $("paper-height").value = state.page.mmH;
-  $("bleed").value = state.page.bleed || 3;
-}
-
-init();
 const $ = (id) => document.getElementById(id);
 const canvas = $("design-canvas"), ctx = canvas.getContext("2d");
 const wrap = $("page-wrap"), scroll = $("canvas-scroll");
 const state = {
   page: {name:"A4", w:794, h:1123, mmW:210, mmH:297, bg:"#ffffff", bleed:3},
-  pages: [], pageIndex:0, objects:[], selected:null, tool:"select",
+  pages: [], pageIndex:0, objects:[], selected:null, selectedIds:[], tool:"select",
   fill:"#0d9488", stroke:"#0f172a", strokeWidth:2, opacity:1,
   zoom:1, grid:true, guides:false, history:[], future:[],
   drag:null, pathPoints:[], editingText:null, saveTimer:null
@@ -2462,17 +14,23 @@ const clone = x => JSON.parse(JSON.stringify(x));
 function currentPage(){return state.pages[state.pageIndex];}
 function snapshot(){return {page:clone(state.page),pages:clone(state.pages),pageIndex:state.pageIndex,objects:clone(state.objects)};}
 function pushHistory(){state.history.push(snapshot());if(state.history.length>80)state.history.shift();state.future=[];updateUndoButtons();}
-function restore(s){state.page=clone(s.page);state.pages=clone(s.pages);state.pageIndex=s.pageIndex;state.objects=clone(s.objects);state.selected=null;resizeCanvas();render();renderLayers();showProperties();updateUndoButtons();}
+function restore(s){state.page=clone(s.page);state.pages=clone(s.pages);state.pageIndex=s.pageIndex;state.objects=clone(s.objects);state.selected=null;state.selectedIds=[];resizeCanvas();render();renderLayers();showProperties();updateUndoButtons();}
 function undo(){if(!state.history.length)return;state.future.push(snapshot());restore(state.history.pop());}
 function redo(){if(!state.future.length)return;state.history.push(snapshot());restore(state.future.pop());}
 function updateUndoButtons(){$("undo-btn").disabled=!state.history.length;$("redo-btn").disabled=!state.future.length;}
+$("undo-btn").addEventListener("click",undo);
+$("redo-btn").addEventListener("click",redo);
 function toast(msg){const t=$("toast");t.textContent=msg;t.classList.remove("hidden");clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.classList.add("hidden"),2400);}
 function markSaved(){ $("save-status").textContent="Gespeichert"; }
 function scheduleSave(){ $("save-status").textContent="Änderungen…";clearTimeout(state.saveTimer);state.saveTimer=setTimeout(()=>{commitCurrentPage();localStorage.setItem("kreativestudio-project",JSON.stringify({version:3,name:$("project-name").value,page:state.page,pages:state.pages,pageIndex:state.pageIndex,objects:state.objects}));markSaved();},500);}
 function resizeCanvas(){canvas.width=state.page.w;canvas.height=state.page.h;canvas.style.width=(state.page.w*state.zoom)+"px";canvas.style.height=(state.page.h*state.zoom)+"px";wrap.style.width=(state.page.w*state.zoom)+"px";wrap.style.height=(state.page.h*state.zoom)+"px";$("page-label").textContent=`Seite ${state.pageIndex+1} · ${state.page.name}`; $("zoom-select").value=String(Math.round(state.zoom*100));}
-function addObject(o){pushHistory();const obj={id:uid(),name:o.name||o.type,visible:true,locked:false,opacity:state.opacity,fill:state.fill,stroke:state.stroke,strokeWidth:state.strokeWidth,rotation:0,...o};state.objects.push(obj);state.selected=obj.id;render();renderLayers();showProperties();scheduleSave();return obj;}
+function addObject(o){pushHistory();const obj={id:uid(),name:o.name||o.type,visible:true,locked:false,opacity:state.opacity,fill:state.fill,stroke:state.stroke,strokeWidth:state.strokeWidth,rotation:0,...o};state.objects.push(obj);state.selected=obj.id;state.selectedIds=[obj.id];render();renderLayers();showProperties();scheduleSave();return obj;}
 function getSelected(){return state.objects.find(o=>o.id===state.selected)||null;}
-function objBounds(o){if(o.type==="line"||o.type==="path"||o.type==="pen"){const xs=o.points.map(p=>p.x),ys=o.points.map(p=>p.y);return{x:Math.min(...xs),y:Math.min(...ys),w:Math.max(1,Math.max(...xs)-Math.min(...xs)),h:Math.max(1,Math.max(...ys)-Math.min(...ys))};}return{x:o.x,y:o.y,w:o.w,h:o.h};}
+function objBounds(o){
+ if(o.type==="line")return{x:Math.min(o.x1,o.x2),y:Math.min(o.y1,o.y2),w:Math.max(1,Math.abs(o.x2-o.x1)),h:Math.max(1,Math.abs(o.y2-o.y1))};
+ if(o.type==="path"||o.type==="pen"){const points=o.points||[];if(!points.length)return{x:o.x||0,y:o.y||0,w:o.w||1,h:o.h||1};const xs=points.map(p=>p.x),ys=points.map(p=>p.y);return{x:Math.min(...xs),y:Math.min(...ys),w:Math.max(1,Math.max(...xs)-Math.min(...xs)),h:Math.max(1,Math.max(...ys)-Math.min(...ys))};}
+ return{x:o.x||0,y:o.y||0,w:Math.max(1,o.w||1),h:Math.max(1,o.h||1)};
+}
 function drawObject(c,o){
  if(o.visible===false)return;c.save();c.globalAlpha=o.opacity??1;
  const b=objBounds(o),cx=b.x+b.w/2,cy=b.y+b.h/2;c.translate(cx,cy);c.rotate((o.rotation||0)*Math.PI/180);c.translate(-cx,-cy);
@@ -2493,7 +51,9 @@ function render(){
  state.objects.forEach(o=>drawObject(ctx,o));
  if(state.grid){ctx.save();ctx.strokeStyle="#cbd5e155";ctx.lineWidth=1;const g=Number($("grid-size").value)||20;for(let x=0;x<canvas.width;x+=g){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,canvas.height);ctx.stroke();}for(let y=0;y<canvas.height;y+=g){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(canvas.width,y);ctx.stroke();}ctx.restore();}
  if(state.guides){ctx.save();ctx.strokeStyle="#0d9488";ctx.setLineDash([6,5]);ctx.lineWidth=1;[canvas.width/2,canvas.width*.1,canvas.width*.9].forEach(x=>{ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,canvas.height);ctx.stroke();});[canvas.height/2,canvas.height*.1,canvas.height*.9].forEach(y=>{ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(canvas.width,y);ctx.stroke();});ctx.restore();}
- const o=getSelected();if(o){const b=objBounds(o);ctx.save();ctx.strokeStyle="#0d9488";ctx.lineWidth=1.5;ctx.setLineDash([5,4]);ctx.strokeRect(b.x-4,b.y-4,b.w+8,b.h+8);ctx.setLineDash([]);[[b.x-4,b.y-4],[b.x+b.w+4,b.y-4],[b.x-4,b.y+b.h+4],[b.x+b.w+4,b.y+b.h+4]].forEach(([x,y])=>{ctx.fillStyle="#fff";ctx.strokeStyle="#0d9488";ctx.fillRect(x-4,y-4,8,8);ctx.strokeRect(x-4,y-4,8,8);});ctx.restore();}
+ const selectedIds=state.selectedIds?.length?state.selectedIds:(state.selected?[state.selected]:[]);
+ selectedIds.forEach((id,index)=>{const o=state.objects.find(item=>item.id===id);if(!o)return;const b=objBounds(o);ctx.save();ctx.strokeStyle=index===selectedIds.length-1?"#0d9488":"#64748b";ctx.lineWidth=1.5;ctx.setLineDash([5,4]);ctx.strokeRect(b.x-4,b.y-4,b.w+8,b.h+8);ctx.setLineDash([]);if(id===state.selected){[[b.x-4,b.y-4],[b.x+b.w+4,b.y-4],[b.x-4,b.y+b.h+4],[b.x+b.w+4,b.y+b.h+4]].forEach(([x,y])=>{ctx.fillStyle="#fff";ctx.strokeStyle="#0d9488";ctx.fillRect(x-4,y-4,8,8);ctx.strokeRect(x-4,y-4,8,8);});}ctx.restore();});
+ if(state.drag?.kind==="marquee"){const r=state.drag.rect;ctx.save();ctx.fillStyle="rgba(13,148,136,.10)";ctx.strokeStyle="#0d9488";ctx.lineWidth=1;ctx.setLineDash([5,4]);ctx.fillRect(r.x,r.y,r.w,r.h);ctx.strokeRect(r.x,r.y,r.w,r.h);ctx.restore();}
 }
 function canvasPoint(e){const r=canvas.getBoundingClientRect();return{x:(e.clientX-r.left)/state.zoom,y:(e.clientY-r.top)/state.zoom};}
 function hitTest(p){for(let i=state.objects.length-1;i>=0;i--){const o=state.objects[i];if(o.visible===false||o.locked)continue;const b=objBounds(o);if(p.x>=b.x-5&&p.x<=b.x+b.w+5&&p.y>=b.y-5&&p.y<=b.y+b.h+5)return o;}return null;}
@@ -2520,7 +80,7 @@ function renderPathPreview(){render();if(state.pathPoints.length){ctx.save();ctx
 function pointerMove(e){const p=canvasPoint(e);$("pointer-status").textContent=`X: ${Math.round(p.x)} · Y: ${Math.round(p.y)}`;if(!state.drag)return;const d=state.drag;if(d.kind==="pan"){scroll.scrollLeft=d.sl-(e.clientX-d.sx);scroll.scrollTop=d.st-(e.clientY-d.sy);return;}if(d.kind==="move"){const o=state.objects.find(x=>x.id===d.id);if(!o)return;const dx=p.x-d.start.x,dy=p.y-d.start.y;if(o.points){o.points=d.points.map(q=>({x:q.x+dx,y:q.y+dy}));}
 else if(o.type==="line"){o.x=d.orig.x+dx;o.y=d.orig.y+dy;o.x1=d.orig.x1+dx;o.y1=d.orig.y1+dy;o.x2=d.orig.x2+dx;o.y2=d.orig.y2+dy;}
 else{o.x=d.orig.x+dx;o.y=d.orig.y+dy;}render();showProperties(false);return;}if(d.kind==="draw"){d.last=p;if(d.tool==="pen"){d.points.push(p);}render();const x=Math.min(d.start.x,p.x),y=Math.min(d.start.y,p.y),w=Math.abs(p.x-d.start.x),h=Math.abs(p.y-d.start.y);ctx.save();ctx.strokeStyle=state.stroke;ctx.fillStyle=state.fill;ctx.lineWidth=state.strokeWidth;ctx.globalAlpha=state.opacity;if(d.tool==="rect"){ctx.fillRect(x,y,w,h);ctx.strokeRect(x,y,w,h);}else if(d.tool==="ellipse"){ctx.beginPath();ctx.ellipse(x+w/2,y+h/2,w/2,h/2,0,0,Math.PI*2);ctx.fill();ctx.stroke();}else if(d.tool==="line"){ctx.beginPath();ctx.moveTo(d.start.x,d.start.y);ctx.lineTo(p.x,p.y);ctx.stroke();}else if(d.tool==="pen"){ctx.beginPath();ctx.moveTo(d.points[0].x,d.points[0].y);d.points.slice(1).forEach(q=>ctx.lineTo(q.x,q.y));ctx.stroke();}ctx.restore();}}
-function pointerUp(){const d=state.drag;if(!d)return;state.drag=null;if(d.kind==="move"){render();renderLayers();showProperties();scheduleSave();return;}if(d.kind==="draw"){const p=d.last,x=Math.min(d.start.x,p.x),y=Math.min(d.start.y,p.y),w=Math.max(2,Math.abs(p.x-d.start.x)),h=Math.max(2,Math.abs(p.y-d.start.y));let o;if(d.tool==="pen"){o={type:"pen",name:"Pinselstrich",points:d.points,fill:"transparent"};}else if(d.tool==="line"){o={type:"line",name:"Linie",x1:d.start.x,y1:d.start.y,x2:p.x,y2:p.y,x:x,y:y,w:w,h:h,fill:"transparent"};}else{o={type:d.tool,name:d.tool==="rect"?"Rechteck":"Ellipse",x,y,w,h};}const obj={id:uid(),visible:true,locked:false,opacity:state.opacity,fill:state.fill,stroke:state.stroke,strokeWidth:state.strokeWidth,rotation:0,...o};state.objects.push(obj);state.selected=obj.id;render();renderLayers();showProperties();scheduleSave();}}
+function pointerUp(){const d=state.drag;if(!d)return;state.drag=null;if(d.kind==="move"){render();renderLayers();showProperties();scheduleSave();return;}if(d.kind==="draw"){const p=d.last,x=Math.min(d.start.x,p.x),y=Math.min(d.start.y,p.y),w=Math.max(2,Math.abs(p.x-d.start.x)),h=Math.max(2,Math.abs(p.y-d.start.y));let o;if(d.tool==="pen"){o={type:"pen",name:"Pinselstrich",points:d.points,fill:"transparent"};}else if(d.tool==="line"){o={type:"line",name:"Linie",x1:d.start.x,y1:d.start.y,x2:p.x,y2:p.y,x:x,y:y,w:w,h:h,fill:"transparent"};}else{o={type:d.tool,name:d.tool==="rect"?"Rechteck":"Ellipse",x,y,w,h};}const obj={id:uid(),visible:true,locked:false,opacity:state.opacity,fill:state.fill,stroke:state.stroke,strokeWidth:state.strokeWidth,rotation:0,...o};state.objects.push(obj);state.selected=obj.id;state.selectedIds=[obj.id];render();renderLayers();showProperties();scheduleSave();}}
 canvas.addEventListener("pointerdown",pointerDown);canvas.addEventListener("pointermove",pointerMove);canvas.addEventListener("pointerup",pointerUp);canvas.addEventListener("pointercancel",pointerUp);
 canvas.addEventListener("dblclick",e=>{const p=canvasPoint(e),o=hitTest(p);if(o?.type==="text")editText(o);});
 function editText(o){const ed=$("text-editor"),b=objBounds(o);ed.style.left=(o.x*state.zoom)+"px";ed.style.top=(o.y*state.zoom)+"px";ed.style.width=Math.max(140,o.w*state.zoom)+"px";ed.style.font=`${o.fontSize||32}px ${o.font||"Arial"}`;ed.style.color=o.color||o.fill;ed.textContent=o.text;ed.classList.remove("hidden");ed.focus();state.editingText=o.id;const finish=()=>{const t=state.objects.find(x=>x.id===state.editingText);if(t){pushHistory();t.text=ed.innerText;t.h=Math.max(t.fontSize||32,ed.scrollHeight/state.zoom);render();renderLayers();showProperties();scheduleSave();}ed.classList.add("hidden");state.editingText=null;ed.removeEventListener("blur",finish);};ed.addEventListener("blur",finish,{once:true});}
@@ -2537,12 +97,12 @@ function bindProp(id,key,convert=v=>v){$(id).addEventListener("change",()=>{cons
  render();renderLayers();showProperties();scheduleSave();});}
 bindProp("prop-name","name");bindProp("prop-x","x",Number);bindProp("prop-y","y",Number);bindProp("prop-w","w",Number);bindProp("prop-h","h",Number);bindProp("prop-rotation","rotation",Number);bindProp("prop-fill","fill");bindProp("prop-stroke","stroke");bindProp("prop-stroke-width","strokeWidth",Number);
 $("prop-rotation").addEventListener("input",()=>{$("rotation-out").textContent=$("prop-rotation").value+"°";const o=getSelected();if(o){o.rotation=Number($("prop-rotation").value);render();}});
-function renderLayers(){const list=$("layers-list");list.innerHTML="";[...state.objects].reverse().forEach(o=>{const row=document.createElement("div");row.className="layer-row"+(o.id===state.selected?" selected":"");const icon=o.type==="text"?"T":o.type==="image"?"▧":o.type==="ellipse"?"◯":o.type==="pen"?"✎":"□";const label=document.createElement("span");label.textContent=icon+"  "+(o.name||o.type);row.append(label);const vis=document.createElement("button");vis.textContent=o.visible===false?"○":"◉";vis.title="Sichtbarkeit";vis.onclick=e=>{e.stopPropagation();o.visible=o.visible===false;render();renderLayers();scheduleSave();};row.append(vis);row.onclick=()=>{state.selected=o.id;render();renderLayers();showProperties();};list.append(row);});}
-function deleteSelected(){const o=getSelected();if(!o)return;pushHistory();state.objects=state.objects.filter(x=>x.id!==o.id);state.selected=null;render();renderLayers();showProperties();scheduleSave();}
+function renderLayers(){const list=$("layers-list");list.innerHTML="";[...state.objects].reverse().forEach(o=>{const row=document.createElement("div");row.className="layer-row"+((o.id===state.selected||state.selectedIds?.includes(o.id))?" selected ks-selected":"");const icon=o.type==="text"?"T":o.type==="image"?"▧":o.type==="ellipse"?"◯":o.type==="pen"?"✎":"□";const label=document.createElement("span");label.textContent=icon+"  "+(o.name||o.type);row.append(label);const vis=document.createElement("button");vis.textContent=o.visible===false?"○":"◉";vis.title="Sichtbarkeit";vis.onclick=e=>{e.stopPropagation();o.visible=o.visible===false;render();renderLayers();scheduleSave();};row.append(vis);row.onclick=()=>{state.selected=o.id;state.selectedIds=[o.id];render();renderLayers();showProperties();};list.append(row);});}
+function deleteSelected(){const ids=state.selectedIds?.length?state.selectedIds:(state.selected?[state.selected]:[]);if(!ids.length)return;pushHistory();const remove=new Set(ids);state.objects=state.objects.filter(x=>!remove.has(x.id));state.selected=null;state.selectedIds=[];render();renderLayers();showProperties();scheduleSave();}
 $("delete-object").onclick=deleteSelected;
 $("layer-up").onclick=()=>moveLayer(1);$("layer-down").onclick=()=>moveLayer(-1);
 function moveLayer(dir){const i=state.objects.findIndex(o=>o.id===state.selected);if(i<0)return;pushHistory();const j=Math.max(0,Math.min(state.objects.length-1,i+dir));[state.objects[i],state.objects[j]]=[state.objects[j],state.objects[i]];render();renderLayers();scheduleSave();}
-$("layer-duplicate").onclick=()=>{const o=getSelected();if(!o)return;const c=clone(o);c.id=uid();c.name=(c.name||c.type)+" Kopie";if(c.x!==undefined)c.x+=18;if(c.y!==undefined)c.y+=18;if(c.points)c.points=c.points.map(p=>({x:p.x+18,y:p.y+18}));pushHistory();state.objects.push(c);state.selected=c.id;render();renderLayers();showProperties();scheduleSave();};
+$("layer-duplicate").onclick=()=>{const o=getSelected();if(!o)return;const c=clone(o);c.id=uid();c.name=(c.name||c.type)+" Kopie";if(c.x!==undefined)c.x+=18;if(c.y!==undefined)c.y+=18;if(c.points)c.points=c.points.map(p=>({x:p.x+18,y:p.y+18}));pushHistory();state.objects.push(c);state.selected=c.id;state.selectedIds=[c.id];render();renderLayers();showProperties();scheduleSave();};
 $("layer-add").onclick=()=>{const o=addObject({type:"rect",name:"Neue Ebene",x:80,y:80,w:120,h:80});};
 function insert(type){if(type==="image"){$("generic-image-upload").click();return;}if(type==="text")addObject({type:"text",name:"Text",x:80,y:80,w:300,h:70,text:"Dein Text",fontSize:36,fill:"#0f172a",color:"#0f172a",strokeWidth:0});if(type==="rect")addObject({type:"rect",name:"Rechteck",x:80,y:80,w:180,h:110});if(type==="ellipse")addObject({type:"ellipse",name:"Ellipse",x:100,y:100,w:130,h:130});}
 $("insert-text").onclick=()=>insert("text");$("insert-rect").onclick=()=>insert("rect");$("insert-ellipse").onclick=()=>insert("ellipse");$("insert-image").onclick=()=>insert("image");$("image-upload").onchange=e=>handleImage(e.target.files[0]);$("generic-image-upload").onchange=e=>handleImage(e.target.files[0]);
@@ -2554,7 +114,22 @@ function handleImage(file, sanitizedSvg=false){
   reader.onerror=()=>toast("Bilddatei konnte nicht gelesen werden.");
   reader.onload=()=>{
     const im=new Image();
-    im.onload=()=>{if(!im.naturalWidth||!im.naturalHeight||im.naturalWidth>12000||im.naturalHeight>12000){toast("Ungültige oder zu große Bildabmessungen.");return;}const maxW=canvas.width*.65,maxH=canvas.height*.65,scale=Math.min(maxW/im.width,maxH/im.height,1);addObject({type:"image",name:String(file.name||"Bild").slice(0,160),x:(canvas.width-im.width*scale)/2,y:(canvas.height-im.height*scale)/2,w:im.width*scale,h:im.height*scale,src:reader.result,fill:"transparent",strokeWidth:0});};
+    im.onload=()=>{
+      if(!im.naturalWidth||!im.naturalHeight||im.naturalWidth>12000||im.naturalHeight>12000){toast("Ungültige oder zu große Bildabmessungen.");return;}
+      let src=reader.result;
+      if(sanitizedSvg){
+        const rasterScale=Math.min(1,4096/im.naturalWidth,4096/im.naturalHeight,Math.sqrt(16000000/(im.naturalWidth*im.naturalHeight)));
+        const raster=document.createElement("canvas");
+        raster.width=Math.max(1,Math.floor(im.naturalWidth*rasterScale));
+        raster.height=Math.max(1,Math.floor(im.naturalHeight*rasterScale));
+        const rasterContext=raster.getContext("2d");
+        if(!rasterContext){toast("SVG konnte nicht in ein unterstütztes Bild umgewandelt werden.");return;}
+        try{rasterContext.drawImage(im,0,0,raster.width,raster.height);src=raster.toDataURL("image/png");}
+        catch{toast("SVG konnte nicht sicher in ein Bild umgewandelt werden.");return;}
+      }
+      const maxW=canvas.width*.65,maxH=canvas.height*.65,scale=Math.min(maxW/im.width,maxH/im.height,1);
+      addObject({type:"image",name:String(file.name||"Bild").slice(0,160),x:(canvas.width-im.width*scale)/2,y:(canvas.height-im.height*scale)/2,w:im.width*scale,h:im.height*scale,src,fill:"transparent",strokeWidth:0});
+    };
     im.onerror=()=>toast("Datei ist kein unterstütztes, lesbares Bild.");im.src=reader.result;
   };
   reader.readAsDataURL(file);
@@ -2568,1080 +143,564 @@ $("orientation").onchange=()=>{const w=$("paper-width"),h=$("paper-height");if($
 $("apply-paper").onclick=()=>{let mw=Number($("paper-width").value),mh=Number($("paper-height").value);if(!(mw>0&&mh>0&&mw<=3000&&mh<=3000)){toast("Bitte gültige Papiermaße eingeben.");return;}const f=$("paper-format").value;setPaper(f==="custom"?"Benutzerdefiniert":f,mw===formats[f]?.[0]?mmToPx(mw):mmToPx(mw),mmToPx(mh),mw,mh);state.page.bleed=Number($("bleed").value)||0;toast("Dokumentformat übernommen.");};
 $("page-color").oninput=()=>{state.page.bg=$("page-color").value;render();scheduleSave();};
 $("fill-color").oninput=()=>{state.fill=$("fill-color").value;const o=getSelected();if(o){pushHistory();o.fill=state.fill;if(o.type==="text")o.color=state.fill;render();scheduleSave();}};
-Worktree ready~/.copilot/repos/…/byserhatts-hash-laughing-telegram
-
-Copilot session started
-
-
-
-
-
-Copilot Fusion selected GPT-6 Luna because it was the best choice out of the models available in your plan.
-
-
-
-
-
-
-
-
-
-Received message General Chat
-
-
-
-Renamed branch to "byserhatts-hash-eps-vector-import-d8e"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-View index.html
-
-
-
-
-
-
-
-
-
-
-
-View static-check.js
-
-
-
-
-
-
-
-
-
-
-
-View styles.css
-
-
-
-
-
-
-
-
-
-
-
-Searched**/{AGENTS.md,package.json,*lock*,vite.config.*,webpack.config.*,README*,*.eps,*.svg}
-
-
-
-
-
-
-
-
-
-
-
-Check worktree state and latest commitgit status --short --branch && git --no-pager log -1 --oneline
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-View package.json
-
-
-
-
-
-
-
-
-
-
-
-View README.md
-
-
-
-
-
-
-
-
-
-
-
-Inspect file formats, sizes, instructions, and testsfile index.html static-check.js styles.css app.js && wc -l index.html static-check.js styles.css app.js && find . -name AGENTS.md -o -path './test*' -o -path './tests*' | head -80
-
-
-
-
-
-
-
-
-
-
-
-Searchedeps|svg|import|export|group|ungroup|anchor|bezier
-
-
-
-git restore --source=04c77b6 --worktree -- app.js styles.css
-
-
-
-
-
-
-
-Searched**/*.{test,spec}.{js,mjs,cjs,ts}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 3s
-
-
-
-View app.jsapp.js:1-120
-
-
-
-
-
-
-```
-const fs = require("node:fs");
-const path = require("node:path");
-
-const root = __dirname;
-const read = file => fs.readFileSync(path.join(root, file), "utf8");
-const html = read("index.html");
-const js = read("app.js");
-const css = read("styles.css");
-const packageJson = JSON.parse(read("package.json"));
-const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => id);
-const duplicates = ids.filter((id, index) => ids.indexOf(id) !== index);
-
-if (duplicates.length) {
-  throw new Error(`Doppelte HTML-IDs: ${[...new Set(duplicates)].join(", ")}`);
+$("stroke-color").oninput=()=>{state.stroke=$("stroke-color").value;const o=getSelected();if(o){pushHistory();o.stroke=state.stroke;render();scheduleSave();}};
+$("stroke-width").oninput=()=>{state.strokeWidth=Number($("stroke-width").value);$("stroke-width-out").value=state.strokeWidth;};
+$("opacity").oninput=()=>{state.opacity=Number($("opacity").value)/100;$("opacity-out").value=$("opacity").value+"%";};
+$("swap-colors").onclick=()=>{const a=$("fill-color").value;$("fill-color").value=$("stroke-color").value;$("stroke-color").value=a;state.fill=$("fill-color").value;state.stroke=$("stroke-color").value;};
+$("grid-toggle").onclick=()=>{state.grid=!state.grid;$("grid-toggle").classList.toggle("active",state.grid);$("grid-toggle").setAttribute("aria-pressed",String(state.grid));render();};
+$("guides-toggle").onclick=()=>{state.guides=!state.guides;$("guides-toggle").classList.toggle("active",state.guides);$("guides-toggle").setAttribute("aria-pressed",String(state.guides));render();};
+$("zoom-select").onchange=()=>setZoom(Number($("zoom-select").value)/100);
+function setZoom(z){state.zoom=Math.max(.15,Math.min(3,z));resizeCanvas();render();}
+$("fit-btn").onclick=()=>{const avail=scroll.clientWidth-70;setZoom(Math.min(1,avail/state.page.w));};
+function commitCurrentPage(){state.pages[state.pageIndex]={...clone(state.page),objects:clone(state.objects)};}
+function switchPage(index){if(index<0||index>=state.pages.length)return;commitCurrentPage();state.pageIndex=index;const pg=state.pages[index];state.page={name:pg.name,w:pg.w,h:pg.h,mmW:pg.mmW,mmH:pg.mmH,bg:pg.bg||"#ffffff",bleed:pg.bleed||0};state.objects=clone(pg.objects||[]);state.selected=null;resizeCanvas();render();renderLayers();showProperties();scheduleSave();}
+$("add-page").onclick=()=>{commitCurrentPage();const pg={name:state.page.name,w:state.page.w,h:state.page.h,mmW:state.page.mmW,mmH:state.page.mmH,bg:"#ffffff",bleed:state.page.bleed,objects:[]};state.pages.push(pg);switchPage(state.pages.length-1);toast("Neue Seite erstellt.");};
+function saveProject(){commitCurrentPage();const data={version:1,name:$("project-name").value,page:state.page,pages:state.pages,pageIndex:state.pageIndex,objects:state.objects};const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});download(blob,(data.name||"kreativestudio")+".kreativestudio");markSaved();}
+function download(blob,name){const a=document.createElement("a");const url=URL.createObjectURL(blob);a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+$("save-btn").onclick=()=>{commitCurrentPage();try{localStorage.setItem("kreativestudio-project",JSON.stringify({version:3,name:$("project-name").value,page:state.page,pages:state.pages,pageIndex:state.pageIndex,objects:state.objects}));}catch(err){toast("Browser-Speicher nicht verfügbar oder voll. Projektdatei wird heruntergeladen.");}saveProject();};
+function exportImage(type){const mime={"png":"image/png","jpg":"image/jpeg","webp":"image/webp"}[type];const c=document.createElement("canvas");c.width=canvas.width;c.height=canvas.height;const x=c.getContext("2d");x.fillStyle=state.page.bg;x.fillRect(0,0,c.width,c.height);state.objects.forEach(o=>drawObject(x,o));c.toBlob(b=>download(b,`${$("project-name").value||"design"}.${type}`),mime,.94);}
+function exportSVG(){
+ const attr=value=>escapeXML(value??"");
+ const out=[
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${attr(state.page.mmW)}mm" height="${attr(state.page.mmH)}mm" viewBox="0 0 ${canvas.width} ${canvas.height}">`,
+  `<rect width="100%" height="100%" fill="${attr(state.page.bg)}"/>`
+ ];
+ state.objects.forEach(o=>{
+  if(o.type==="rect")out.push(`<rect x="${attr(o.x)}" y="${attr(o.y)}" width="${attr(o.w)}" height="${attr(o.h)}" fill="${attr(o.fill)}" stroke="${attr(o.stroke)}" stroke-width="${attr(o.strokeWidth)}"/>`);
+  else if(o.type==="ellipse")out.push(`<ellipse cx="${attr(o.x+o.w/2)}" cy="${attr(o.y+o.h/2)}" rx="${attr(o.w/2)}" ry="${attr(o.h/2)}" fill="${attr(o.fill)}" stroke="${attr(o.stroke)}" stroke-width="${attr(o.strokeWidth)}"/>`);
+  else if(o.type==="line")out.push(`<line x1="${attr(o.x1)}" y1="${attr(o.y1)}" x2="${attr(o.x2)}" y2="${attr(o.y2)}" stroke="${attr(o.stroke)}" stroke-width="${attr(o.strokeWidth)}"/>`);
+  else if(o.type==="text")out.push(`<text x="${attr(o.x)}" y="${attr(o.y+o.fontSize)}" font-family="${attr(o.font||"Arial")}" font-size="${attr(o.fontSize)}" fill="${attr(o.color||o.fill)}">${escapeXML(o.text)}</text>`);
+  else if(o.type==="image")out.push(`<image href="${attr(o.src)}" x="${attr(o.x)}" y="${attr(o.y)}" width="${attr(o.w)}" height="${attr(o.h)}"/>`);
+ });
+ out.push("</svg>");
+ download(new Blob([out.join("")],{type:"image/svg+xml"}),"design.svg");
 }
-
-if ((html.match(/<!doctype\s+html/gi) || []).length !== 1) {
-  throw new Error("index.html muss genau ein HTML-Dokument enthalten.");
+function escapeXML(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));}
+function exportPDF(){const w=window.open("","_blank");if(!w){toast("Pop-up blockiert. Bitte Pop-ups erlauben.");return;}const data=canvas.toDataURL("image/png");w.document.write(`<html><head><title>Druck / PDF</title><style>@page{size:${state.page.mmW}mm ${state.page.mmH}mm;margin:0}html,body{margin:0}img{width:100%;height:100%;object-fit:fill;display:block}</style></head><body><img src="${data}" onload="setTimeout(()=>window.print(),300)"></body></html>`);w.document.close();}
+function exportHTML(){const html=`<!doctype html><meta charset="utf-8"><title>${escapeXML($("project-name").value)}</title><img style="max-width:100%;height:auto" src="${canvas.toDataURL("image/png")}">`;download(new Blob([html],{type:"text/html"}),"design.html");}
+function exportTXT(){download(new Blob([state.objects.filter(o=>o.type==="text").map(o=>o.text).join("\n\n")],{type:"text/plain;charset=utf-8"}),"design.txt");}
+function exportRTF(){const txt=state.objects.filter(o=>o.type==="text").map(o=>o.text).join("\n\n").replace(/[\\{}]/g,"\\$&").replace(/\n/g,"\\par ");download(new Blob([`{\\rtf1\\ansi\\deff0 ${txt}}`],{type:"application/rtf"}),"design.rtf");}
+function doExport(v){
+ if(v==="png"||v==="jpg"||v==="webp")return exportImage(v);
+ if(v==="svg")return exportSVG();
+ if(v==="pdf")return exportPDF();
+ if(v==="html")return exportHTML();
+ if(v==="txt")return exportTXT();
+ if(v==="rtf")return exportRTF();
+ const info=FORMAT_SUPPORT[v];
+ toast(info?`${v.toUpperCase()}-Export: ${info.exportNote||"Kein nativer Browser-Export. Bitte in einem externen Programm konvertieren."}`:"Dieses Exportformat ist nicht verfügbar.");
 }
-if ((html.match(/<html\b/gi) || []).length !== 1 || (html.match(/<\/html>/gi) || []).length !== 1) {
-  throw new Error("index.html enthält doppelte oder unvollständige Dokumentrahmen.");
+$("export-top").onclick=()=>{
+ const native=[["PNG-Bild","png"],["JPG-Bild","jpg"],["WebP-Bild","webp"],["SVG-Datei","svg"],["PDF / Drucken","pdf"],["HTML-Datei","html"],["Reiner Text","txt"],["RTF für Pages (Teil-Export)","rtf"]];
+ const fallback=Object.entries(FORMAT_SUPPORT)
+   .filter(([ext,info])=>info.exportMode==="fallback-only")
+   .map(([ext,info])=>[`${ext.toUpperCase()} – Fallback-Hinweis` ,ext]);
+ showMenu([...native,...fallback].map(([label,v])=>({label,run:()=>doExport(v)})));
+};
+function showMenu(items){const p=$("menu-popover");p.innerHTML="";items.forEach(it=>{const b=document.createElement("button");b.textContent=it.label;b.onclick=()=>{p.classList.add("hidden");it.run();};p.append(b);});p.classList.remove("hidden");}
+const menuItems={file:[["Neues Design","new"],["Projekt öffnen…","open"],["Projekt speichern","save"],["Bild importieren","image"],["Exportieren…","export"],["Seitenübersicht","pages"]],edit:[["Rückgängig","undo"],["Wiederholen","redo"],["Duplizieren","duplicate"],["Löschen","delete"]],object:[["Nach vorn","up"],["Nach hinten","down"],["Textfeld hinzufügen","text"],["Rechteck hinzufügen","rect"],["Ellipse hinzufügen","ellipse"]],view:[["Raster ein/aus","grid"],["Hilfslinien ein/aus","guides"],["Ans Seite anpassen","fit"]]};
+document.querySelectorAll("[data-menu]").forEach(b=>b.onclick=()=>{const key=b.dataset.menu;showMenu(menuItems[key].map(([label,action])=>({label,run:()=>menuAction(action)})));});
+function menuAction(a){if(a==="new"){if(confirm("Neues Design beginnen? Nicht gespeicherte Änderungen gehen verloren.")){pushHistory();state.objects=[];state.selected=null;render();renderLayers();showProperties();}}if(a==="open")$("project-upload").click();if(a==="save")saveProject();if(a==="image")insert("image");if(a==="export")$("export-top").click();if(a==="pages"){commitCurrentPage();const choice=prompt("Zu welcher Seite wechseln?\n"+state.pages.map((p,i)=>`${i+1}: ${p.name}`).join("\n"),String(state.pageIndex+1));if(choice!==null)switchPage(Number(choice)-1);}if(a==="undo")undo();if(a==="redo")redo();if(a==="duplicate")$("layer-duplicate").click();if(a==="delete")deleteSelected();if(a==="up")moveLayer(1);if(a==="down")moveLayer(-1);if(a==="text")insert("text");if(a==="rect")insert("rect");if(a==="ellipse")insert("ellipse");if(a==="grid")$("grid-toggle").click();if(a==="guides")$("guides-toggle").click();if(a==="fit")$("fit-btn").click();}
+$("project-upload").onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);state.page=d.page||state.page;state.pages=d.pages||[];state.pageIndex=d.pageIndex||0;state.objects=d.objects||[];$("project-name").value=d.name||f.name;state.selected=null;resizeCanvas();render();renderLayers();showProperties();toast("Projekt geöffnet.");}catch{toast("Die Projektdatei konnte nicht gelesen werden.");}};r.readAsText(f);};
+document.querySelectorAll(".right-tab").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll(".right-tab").forEach(tab=>{
+    tab.classList.toggle("active",tab===b);
+    tab.setAttribute("aria-selected",String(tab===b));
+  });
+  ["properties","layers","document"].forEach(tab=>{
+    $(tab+"-tab").classList.toggle("hidden",tab!==b.dataset.tab);
+  });
+});
+$("text-bold").onclick=()=>formatText("bold");$("text-italic").onclick=()=>formatText("italic");$("text-align").onclick=()=>{const o=getSelected();if(o?.type==="text"){pushHistory();o.align=o.align==="center"?"left":"center";render();scheduleSave();}};
+function formatText(k){const o=getSelected();if(o?.type==="text"){pushHistory();o[k]=!o[k];render();showProperties();scheduleSave();}}
+$("prop-text").addEventListener("focus",()=>{if(getSelected()?.type==="text")pushHistory();});
+$("prop-text").addEventListener("input",()=>{const o=getSelected();if(o?.type==="text"){o.text=$("prop-text").value;render();scheduleSave();}});
+$("prop-font-size").addEventListener("change",()=>{const o=getSelected();if(o?.type==="text"){pushHistory();o.fontSize=Number($("prop-font-size").value);render();scheduleSave();}});
+$("prop-font").addEventListener("change",()=>{const o=getSelected();if(o?.type==="text"){pushHistory();o.font=$("prop-font").value;render();scheduleSave();}});
+$("prop-font-size").addEventListener("input",()=>{const o=getSelected();if(o?.type==="text"){o.fontSize=Number($("prop-font-size").value);render();scheduleSave();}});
+$("project-name").addEventListener("input",scheduleSave);
+$("canvas-area").addEventListener("dragover",e=>{e.preventDefault();$("canvas-area").classList.add("dragover");});
+$("canvas-area").addEventListener("dragleave",()=>$("canvas-area").classList.remove("dragover"));
+$("canvas-area").addEventListener("drop",e=>{e.preventDefault();$("canvas-area").classList.remove("dragover");});
+document.addEventListener("keydown",e=>{if(e.target.matches("input,textarea,[contenteditable=true],select"))return;const k=e.key.toLowerCase(),mod=e.metaKey||e.ctrlKey;if(mod&&k==="z"){e.preventDefault();e.shiftKey?redo():undo();return;}if(mod&&k==="y"){e.preventDefault();redo();return;}if(mod&&k==="s"){e.preventDefault();saveProject();return;}if(mod&&k==="d"){e.preventDefault();$("layer-duplicate").click();return;}if(k==="delete"||k==="backspace"){deleteSelected();return;}const map={v:"select",h:"hand",t:"text",r:"rect",o:"ellipse",l:"line",p:"pen",b:"bezier",i:"eyedropper",e:"eraser",c:"comment"};if(!mod&&map[k])setTool(map[k]);if(!mod&&k==="x")$("swap-colors").click();if(!mod&&k==="d"){state.fill="#000000";state.stroke="#ffffff";$("fill-color").value=state.fill;$("stroke-color").value=state.stroke;}});
+document.addEventListener("click",e=>{if(!e.target.closest(".main-menu"))$("menu-popover").classList.add("hidden");});
+function init(){state.pages=[{name:"A4",w:794,h:1123,mmW:210,mmH:297,bg:"#ffffff",bleed:3,objects:[]}];const saved=localStorage.getItem("kreativestudio-project")||localStorage.getItem("agentenstudio-project");if(saved){try{const d=validateProjectData(JSON.parse(saved));state.page=clone(d.page);state.pages=clone(d.pages);state.pageIndex=d.pageIndex;state.objects=clone(d.objects);state.history=d.history;state.future=d.future;markSaved();}catch{toast("Gespeichertes Projekt konnte nicht sicher wiederhergestellt werden.");}}
+ resizeCanvas();render();renderLayers();showProperties();updateUndoButtons();setTool("select");$("page-color").value=state.page.bg;$("paper-width").value=state.page.mmW;$("paper-height").value=state.page.mmH;$("bleed").value=state.page.bleed||3;
 }
+init();
 
-for (const [, file] of html.matchAll(/(?:src|href)="([^"]+\.(?:js|css|svg))"/g)) {
-  if (/^(https?:)?\/\//i.test(file)) continue;
-  if (!fs.existsSync(path.resolve(root, file))) {
-    throw new Error(`Fehlende lokale Ressource: ${file}`);
+
+/* AgentenStudio Erweiterungen: zentraler Verlauf, Transformationsgriffe und Import */
+const __baseRender = render;
+const __baseSnapshot = snapshot;
+const __baseRestore = restore;
+objBounds = function(o){
+  if(o.type==="line") return {x:Math.min(o.x1,o.x2),y:Math.min(o.y1,o.y2),w:Math.max(1,Math.abs(o.x2-o.x1)),h:Math.max(1,Math.abs(o.y2-o.y1))};
+  if(o.type==="path"||o.type==="pen"){
+    const pts=o.points||[];
+    if(!pts.length) return {x:o.x||0,y:o.y||0,w:o.w||1,h:o.h||1};
+    const xs=pts.map(p=>p.x),ys=pts.map(p=>p.y);
+    return {x:Math.min(...xs),y:Math.min(...ys),w:Math.max(1,Math.max(...xs)-Math.min(...xs)),h:Math.max(1,Math.max(...ys)-Math.min(...ys))};
   }
+  return {x:o.x||0,y:o.y||0,w:Math.max(1,o.w||1),h:Math.max(1,o.h||1)};
+};
+snapshot = function(){return {...__baseSnapshot(),selectedIds:[...(state.selectedIds||[])],historyVersion:2};};
+restore = function(s){
+  state.page=clone(s.page);state.pages=clone(s.pages||[]);state.pageIndex=s.pageIndex||0;state.objects=clone(s.objects||[]);
+  state.selected=s.selected||null;state.selectedIds=Array.isArray(s.selectedIds)?[...s.selectedIds]:[];
+  resizeCanvas();render();renderLayers();showProperties();updateUndoButtons();scheduleSave();
+};
+function __drawSelection(){
+  const ids=state.selectedIds?.length?state.selectedIds:(state.selected?[state.selected]:[]);
+  if(ids.length!==1)return;
+  const o=state.objects.find(x=>x.id===ids[0]);if(!o||o.locked)return;
+  const b=objBounds(o),x=b.x,y=b.y,w=b.w,h=b.h;
+  ctx.save();ctx.strokeStyle="#0d9488";ctx.fillStyle="#fff";ctx.lineWidth=1.5;ctx.setLineDash([5,4]);ctx.strokeRect(x,y,w,h);ctx.setLineDash([]);
+  const pts=[[x,y,"nw"],[x+w/2,y,"n"],[x+w,y,"ne"],[x+w,y+h/2,"e"],[x+w,y+h,"se"],[x+w/2,y+h,"s"],[x,y+h,"sw"],[x,y+h/2,"w"]];
+  pts.forEach(([px,py])=>{ctx.beginPath();ctx.rect(px-5,py-5,10,10);ctx.fill();ctx.stroke();});
+  ctx.beginPath();ctx.moveTo(x+w/2,y);ctx.lineTo(x+w/2,y-25);ctx.strokeStyle="#0d9488";ctx.stroke();
+  ctx.beginPath();ctx.arc(x+w/2,y-30,5,0,Math.PI*2);ctx.fill();ctx.stroke();
+  ctx.restore();
 }
-
-const dynamicIds = new Set(["prop-opacity", "ratio-lock", "replace-image"]);
-const referencedIds = new Set([
-  ...[...js.matchAll(/\$\("([^"]+)"\)/g)].map(([, id]) => id),
-  ...[...js.matchAll(/getElementById\("([^"]+)"\)/g)].map(([, id]) => id)
-]);
-const missingIds = [...referencedIds].filter(id => !ids.includes(id) && !dynamicIds.has(id));
-if (missingIds.length) {
-  throw new Error(`JavaScript referenziert fehlende HTML-IDs: ${missingIds.join(", ")}`);
+render = function(){__baseRender();__drawSelection();};
+function __hitHandle(p,o){
+  const b=objBounds(o),x=b.x,y=b.y,w=b.w,h=b.h,eps=10/state.zoom;
+  const handles=[["nw",x,y],["n",x+w/2,y],["ne",x+w,y],["e",x+w,y+h/2],["se",x+w,y+h],["s",x+w/2,y+h],["sw",x,y+h],["w",x,y+h/2]];
+  for(const [name,hx,hy] of handles)if(Math.hypot(p.x-hx,p.y-hy)<=eps)return name;
+  if(Math.hypot(p.x-(x+w/2),p.y-(y-30))<=eps)return "rotate";
+  return null;
 }
-
-const functionNames = [...js.matchAll(/\bfunction\s+([\w$]+)\s*\(/g)].map(([, name]) => name);
-const duplicateFunctions = functionNames.filter((name, index) => functionNames.indexOf(name) !== index);
-if (duplicateFunctions.length) {
-  throw new Error(`Doppelte Funktionsdefinitionen: ${[...new Set(duplicateFunctions)].join(", ")}`);
+function __enhancedDown(e){
+  if(e.button!==0)return;
+  const p=canvasPoint(e);
+  if(state.tool==="hand"){state.drag={kind:"pan",sx:e.clientX,sy:e.clientY,sl:scroll.scrollLeft,st:scroll.scrollTop};canvas.setPointerCapture(e.pointerId);return;}
+  if(state.tool==="select"){
+    const current=state.objects.find(o=>o.id===state.selected);
+    if(current&&!e.shiftKey){
+      const handle=__hitHandle(p,current);
+      if(handle){
+        pushHistory();
+        if(handle==="rotate"){
+          const b=objBounds(current);state.drag={kind:"rotate",id:current.id,cx:b.x+b.w/2,cy:b.y+b.h/2,startAngle:Math.atan2(p.y-(b.y+b.h/2),p.x-(b.x+b.w/2)),orig:current.rotation||0};
+        }else{
+          const bounds=objBounds(current);
+          state.drag={kind:"resize",id:current.id,handle,orig:{...current,x:bounds.x,y:bounds.y,w:bounds.w,h:bounds.h,points:current.points?clone(current.points):undefined},start:p,ratio:bounds.w/(bounds.h||1)};
+        }
+        canvas.setPointerCapture(e.pointerId);return;
+      }
+    }
+    const hit=hitTest(p);
+    if(hit){
+      if(!e.shiftKey && state.selectedIds?.length>1 && state.selectedIds.includes(hit.id)){
+        const originals=state.objects.filter(o=>state.selectedIds.includes(o.id)).map(o=>({id:o.id,x:o.x,y:o.y,x1:o.x1,y1:o.y1,x2:o.x2,y2:o.y2,points:o.points?clone(o.points):null}));
+        pushHistory();state.drag={kind:"multimove",ids:[...state.selectedIds],start:p,originals};canvas.setPointerCapture(e.pointerId);
+      }else if(e.shiftKey){
+        state.selectedIds=state.selectedIds||[];
+        if(state.selectedIds.includes(hit.id))state.selectedIds=state.selectedIds.filter(id=>id!==hit.id);
+        else state.selectedIds.push(hit.id);
+        state.selected=state.selectedIds.at(-1)||null;
+      }else{
+        state.selected=hit.id;state.selectedIds=[hit.id];
+        const b=objBounds(hit);pushHistory();
+        state.drag={kind:"move",id:hit.id,start:p,orig:{...hit,x:hit.x??b.x,y:hit.y??b.y},points:hit.points?clone(hit.points):null};
+        canvas.setPointerCapture(e.pointerId);
+      }
+    }else{
+      if(!e.shiftKey){state.selected=null;state.selectedIds=[];}
+      state.drag={kind:"marquee",start:p,rect:{x:p.x,y:p.y,w:0,h:0},additive:!!e.shiftKey,baseIds:e.shiftKey?[...(state.selectedIds||[])]:[]};
+      canvas.setPointerCapture(e.pointerId);
+    }
+    render();renderLayers();showProperties();return;
+  }
+  pointerDown(e);
 }
-
-for (const required of [
-  "function validateProjectData",
-  "function saveProject",
-  "function doExport",
-  "function switchPage",
-  "function undo",
-  "function redo"
-]) {
-  if (!js.includes(required)) throw new Error(`Erforderliche Funktion fehlt: ${required}`);
+function __enhancedMove(e){
+  const p=canvasPoint(e);$("pointer-status").textContent=`X: ${Math.round(p.x)} · Y: ${Math.round(p.y)}`;
+  const d=state.drag;if(!d){return;}
+  if(d.kind==="marquee"){
+    const x=Math.min(d.start.x,p.x),y=Math.min(d.start.y,p.y),w=Math.abs(p.x-d.start.x),h=Math.abs(p.y-d.start.y);
+    d.rect={x,y,w,h};render();return;
+  }
+  if(d.kind==="pan"){scroll.scrollLeft=d.sl-(e.clientX-d.sx);scroll.scrollTop=d.st-(e.clientY-d.sy);return;}
+  if(d.kind==="resize"){
+    const o=state.objects.find(x=>x.id===d.id);if(!o)return;
+    const dx=p.x-d.start.x,dy=p.y-d.start.y,h=d.handle;
+    let x=d.orig.x,y=d.orig.y,w=d.orig.w,hh=d.orig.h;
+    if(h.includes("e"))w=Math.max(2,d.orig.w+dx);if(h.includes("w")){w=Math.max(2,d.orig.w-dx);x=d.orig.x+d.orig.w-w;}
+    if(h.includes("s"))hh=Math.max(2,d.orig.h+dy);if(h.includes("n")){hh=Math.max(2,d.orig.h-dy);y=d.orig.y+d.orig.h-hh;}
+    if((e.shiftKey||o.lockAspectRatio||__ratio.checked)&&o.type==="image"){const ratio=d.ratio;if(Math.abs(dx)>Math.abs(dy))hh=w/ratio;else w=hh*ratio;if(h.includes("w"))x=d.orig.x+d.orig.w-w;if(h.includes("n"))y=d.orig.y+d.orig.h-hh;}
+    const originalBounds=objBounds(d.orig);
+    const scaleX=w/originalBounds.w,scaleY=hh/originalBounds.h;
+    const mapX=value=>x+(value-originalBounds.x)*scaleX;
+    const mapY=value=>y+(value-originalBounds.y)*scaleY;
+    if(o.type==="line"){
+      o.x1=mapX(d.orig.x1);o.y1=mapY(d.orig.y1);
+      o.x2=mapX(d.orig.x2);o.y2=mapY(d.orig.y2);
+    }else if((o.type==="path"||o.type==="pen")&&d.orig.points){
+      o.points=d.orig.points.map(point=>({x:mapX(point.x),y:mapY(point.y)}));
+    }
+    o.x=x;o.y=y;o.w=w;o.h=hh;render();showProperties(false);return;
+  }
+  if(d.kind==="rotate"){
+    const o=state.objects.find(x=>x.id===d.id);if(!o)return;
+    o.rotation=d.orig+(Math.atan2(p.y-d.cy,p.x-d.cx)-d.startAngle)*180/Math.PI;render();showProperties(false);return;
+  }
+  if(d.kind==="multimove"){
+    const dx=p.x-d.start.x,dy=p.y-d.start.y;
+    d.originals.forEach(a=>{const o=state.objects.find(x=>x.id===a.id);if(!o)return;
+      if(a.points)o.points=a.points.map(q=>({x:q.x+dx,y:q.y+dy}));
+      else if(o.type==="line"){o.x1=a.x1+dx;o.y1=a.y1+dy;o.x2=a.x2+dx;o.y2=a.y2+dy;}
+      else{o.x=a.x+dx;o.y=a.y+dy;}
+    });render();return;
+  }
+  if(d.kind==="move"){
+    const o=state.objects.find(x=>x.id===d.id);if(!o)return;
+    const dx=p.x-d.start.x,dy=p.y-d.start.y;
+    if(d.points)o.points=d.points.map(q=>({x:q.x+dx,y:q.y+dy}));
+    else if(o.type==="line"){o.x1=d.orig.x1+dx;o.y1=d.orig.y1+dy;o.x2=d.orig.x2+dx;o.y2=d.orig.y2+dy;}
+    else{o.x=d.orig.x+dx;o.y=d.orig.y+dy;}
+    render();showProperties(false);return;
+  }
+  pointerMove(e);
 }
-
-if (!packageJson.scripts?.test || !packageJson.scripts?.["check:syntax"]) {
-  throw new Error("npm-Test- und Syntaxprüfungen sind nicht konfiguriert.");
+function __enhancedUp(e){
+  const d=state.drag;if(!d)return;
+  if(d.kind==="marquee"){
+    const r=d.rect,ids=state.objects.filter(o=>o.visible!==false&&!o.locked).filter(o=>{const b=objBounds(o);return b.x<=r.x+r.w&&b.x+b.w>=r.x&&b.y<=r.y+r.h&&b.y+b.h>=r.y;}).map(o=>o.id);
+    state.selectedIds=[...new Set([...(d.baseIds||[]),...ids])];state.selected=state.selectedIds.at(-1)||null;
+    state.drag=null;render();renderLayers();showProperties();return;
+  }
+  if(["resize","rotate","multimove","move"].includes(d.kind)){
+    state.drag=null;render();renderLayers();showProperties();scheduleSave();return;
+  }
+  pointerUp(e);
 }
-if (!css.trim() || !js.trim()) {
-  throw new Error("CSS oder JavaScript ist leer.");
+canvas.removeEventListener("pointerdown",pointerDown);canvas.removeEventListener("pointermove",pointerMove);
+canvas.removeEventListener("pointerup",pointerUp);canvas.removeEventListener("pointercancel",pointerUp);
+canvas.addEventListener("pointerdown",__enhancedDown);canvas.addEventListener("pointermove",__enhancedMove);
+canvas.addEventListener("pointerup",__enhancedUp);canvas.addEventListener("pointercancel",__enhancedUp);
+
+/* Zusätzliche Tastaturbefehle und verlaufsfähige Projektwiederherstellung */
+function __isTextEntryTarget(target){
+  return !!target?.closest?.('input,textarea,select,[contenteditable="true"]');
 }
-
-console.log(`Static checks passed: ${ids.length} eindeutige IDs, lokale Ressourcen und Kernfunktionen vorhanden.`);
-```
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-StartedDec 27, 2026 · 5:56 PM
-
-Duration8ms
-
-Output2.5 KB
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-View styles.css
-
-
-
-
-
-
-
-
-
-
-
-View index.html
-
-
-
-
-
-
-
-
-
-
-
-View static-check.js
-
-
-
-
-
-
-
-
-
-
-
-Compare source files and tracked project contentsshasum -a 256 index.html static-check.js styles.css app.js && git --no-pager status --short && git --no-pager ls-files
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-## Copilot said: Die angeforderte Bestandsanalyse zeigt ein grundlegendes Integrationshindernis: app.js, styles.css und sogar static-check.js enthalten bytegleich denselben Prüfer-Code, während die HTML-Oberfläche zahlreiche…
-
-Thought for 6s
-
-
-
-Die angeforderte Bestandsanalyse zeigt ein grundlegendes Integrationshindernis: `app.js`, `styles.css` und sogar `static-check.js` enthalten bytegleich denselben Prüfer-Code, während die HTML-Oberfläche zahlreiche Funktionen erwartet. Ich prüfe jetzt Projektverlauf, vorhandene Distributionsarchive und den aktuellen Teststand, bevor ich Änderungen vornehme, damit ich keine bestehende Implementierung überschreibe oder Funktionen vortäusche.
-
-
-
-
-
-Run existing project checksnpm test
-
-
-
-
-
-
-
-
-
-
-
-Inspect recent source-file historygit --no-pager log --oneline --decorate --all -12 && git --no-pager log --stat --oneline -6 -- app.js styles.css static-check.js index.html
-
-
-
-
-
-
-
-
-
-
-
-Inspect existing packaged source backupsunzip -l KreativeStudio-Professional.zip | head -80 && printf '\n--- files.zip ---\n' && unzip -l files.zip | head -80
-
-
-
-
-
-
-
-
-
-
-
-View TESTBERICHT.md
-
-
-
-
-
-
-
-
-
-
-
-View SECURITY.md
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 6s
-
-
-
-Check whether prior project sources are recoverable from Git historygit ls-tree --name-only 845e1b7 && printf '\n--- app.js first lines at upload commit ---\n' && git show 845e1b7:app.js | head -35 && printf '\n--- styles.css first lines at upload commit ---\n' && git show 845e1b7:styles.css | head -35 && printf '\n--- static-check.js at upload commit ---\n' && git cat-file -e 845e1b7:static-check.js 2>/dev/null; printf 'static-check exists: %s\n' "$?"
-
-
-
-
-
-
-
-
-
-
-
-Trace when core app files were replacedgit --no-pager log --oneline --reverse -- index.html app.js styles.css static-check.js | tail -25 && printf '\n--- last valid-looking app history ---\n' && git --no-pager log --format='%H %s' -- app.js | head -20
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 9s
-
-
-
-Inspect recoverable original app, style, and test filesfor spec in '04c77b6:app.js' '01606a3:styles.css' '615aaf4:static-check.js'; do printf '\n--- %s (%s bytes) ---\n' "$spec" "$(git cat-file -s "$spec")"; git show "$spec" | head -24; done
-
-
-
-
-
-
-
-
-
-
-
-Locate source corruption and packaged release artifactsgit --no-pager log --format='%h %s' -S 'const fs = require("node:fs")' -- app.js styles.css static-check.js && printf '\n--- release archive metadata ---\n' && git ls-tree -l HEAD KreativeStudio-Professional.zip files.zip
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 3s
-
-
-
-Read original app implementation from Git historygit show 04c77b6:app.js | head -30
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 2s
-
-
-
-Read original stylesheet from Git historygit show 04c77b6:styles.css | head -40
-
-
-
-
-
-
-
-
-
-
-
-Read the last known static check from Git historygit show 615aaf4:static-check.js | head -40
-
-
-
-
-
-
-
-
-
-
-
-Inspect original HTML and core source sizesgit show 04c77b6:index.html | head -35 && printf '\n--- sizes ---\n' && git cat-file -s 04c77b6:app.js && git cat-file -s 04c77b6:styles.css
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 37s
-
-
-
-Map original app import, export, and initialization pointsgit show 04c77b6:app.js | grep -nE 'function (doExport|import|handle|load|render|addObject|init)|addEventListener|showOpenFilePicker|FileReader|type="file"' | head -100
-
-
-
-
-
-
-
-
-
-
-
-Compare original UI hooks and stylesheet sizegit show 04c77b6:index.html | grep -nE 'project-upload|generic-image-upload|import|export|script|tool-grid|menu-popover' | tail -50 && git show 04c77b6:styles.css | wc -c
-
-
-
-
-
-
-
-
-
-
-
-Fetch webpageapi.github.com
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 4s
-
-
-
-Inspect original import, export, and file handlinggit show 04c77b6:app.js | sed -n '95,175p'
-
-
-
-
-
-
-
-
-
-
-
-Inspect original advanced UI and import extensionsgit show 04c77b6:app.js | sed -n '275,410p'
-
-
-
-
-
-
-
-
-
-
-
-Inspect original object properties, initialization, and compatibility hooksgit show 04c77b6:app.js | sed -n '410,490p'
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-## Copilot said: Die Historie bestätigt, dass die eigentliche Editor-Implementierung in älteren Projektständen noch vorhanden ist; die aktuelle Basis hat sie durch Prüfercode…
-
-Thought for 30s
-
-
-
-Die Historie bestätigt, dass die eigentliche Editor-Implementierung in älteren Projektständen noch vorhanden ist; die aktuelle Basis hat sie durch Prüfercode in drei unterschiedlichen Dateien ersetzt. Ich stelle gezielt nur Editor-JavaScript und Stylesheet aus diesem dokumentierten Projektstand wieder her, lasse die aktuelle HTML-Oberfläche unangetastet und baue den EPS-Import anschließend als eingeschränkte, sichere Vektorverarbeitung ohne ungeprüften WASM-/AGPL-Laufzeitballast ein.
-
-
-
-
-
-Restore the editor script and stylesheet from the known-good project revisiongit restore --source=04c77b6 --worktree -- app.js styles.css && git status --short
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 20s
-
-
-
-List canvas capabilitiesTerminal
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Restore the editor script and stylesheet from the approved historical sourcegit restore --source=04c77b6 --worktree -- app.js styles.css && git status --short
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 15s
-
-
-
-Check current JavaScript syntax without running the app
-```
-node --check app.js && node --check static-check.js
-```
-
-
-
-```
-Permission denied because no interactive user response was available. Retry in an interactive session so the user can approve it, or try an alternative that does not require this permission.
-```
-
-
-
-
-
-
-StartedDec 27, 2026 · 5:59 PM
-
-Duration18ms
-
-Output190 B
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Run the repository's static check directly
-```
-node static-check.js
-```
-
-
-
-```
-Permission denied because no interactive user response was available. Retry in an interactive session so the user can approve it, or try an alternative that does not require this permission.
-```
-
-
-
-
-
-
-StartedDec 27, 2026 · 5:59 PM
-
-Duration17ms
-
-Output190 B
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Confirm no source files changed during the blocked recoverygit --no-pager status --short --branch
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Sent message EPS import automation
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Der EPS-Import wurde nicht implementiert: die benötigte Wiederherstellung von `app.js` und `styles.css` aus Commit `04c77b6` wurde trotz deiner Zustimmung von der nichtinteraktiven Befehlsumgebung verweigert; auch `node`/`npm`-Prüfungen konnten daher nicht ausgeführt werden. Es wurden keine Dateien geändert. Die aktuelle Oberfläche ist bereits durch den bestehenden Zustand blockiert, weil `app.js`, `styles.css` und `static-check.js` bytegleich den Prüfer-Code enthalten. Die Wiederaufnahme erfordert eine interaktive Ausführung der genehmigten Wiederherstellung, danach kann der EPS-Import implementiert und getestet werden.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Received message General Chat
-
-
-
-## Copilot said: Ich stelle die zwei freigegebenen Dateien jetzt per Patch aus dem bekannten Git-Stand wieder her; danach ergänze ich EPS-Import und…
-
-Thought for 11s
-
-
-
-Ich stelle die zwei freigegebenen Dateien jetzt per Patch aus dem bekannten Git-Stand wieder her; danach ergänze ich EPS-Import und gezielte Parser-Prüfungen.
-
-
-
-
-
-Read original app source, part onegit show 04c77b6:app.js | nl -ba | sed -n '1,130p'
-
-
-
-
-
-
-
-
-
-
-
-Read original app source, part twogit show 04c77b6:app.js | nl -ba | sed -n '131,260p'
-
-
-
-
-
-
-
-
-
-
-
-Read original app source, part threegit show 04c77b6:app.js | nl -ba | sed -n '261,390p'
-
-
-
-
-
-
-
-
-
-
-
-Read original app source, part fourgit show 04c77b6:app.js | nl -ba | sed -n '391,520p'
-
-
-
-
-
-
-
-
-
-
-
-Read original stylesheet from historygit show 04c77b6:styles.css
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Thought for 3s
-
-
-
-View 1798390784792-copilot-tool-output-8141-1420c1d6-a49e-4cbf-832c-a3e27c697cae.txt
-
-
-
-
-
-
-
-
-
-
-
-View index.html
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-`apply_patch` kann historische Git-Dateien nicht selbst abrufen; bitte führe im Repository-Terminal genau diesen genehmigten Wiederherstellungsschritt aus: `git restore --source=04c77b6 --worktree -- app.js styles.css`. Danach kann ich mit der EPS-Implementierung fortfahren.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Copilot Fusion · gpt-6-luna
+function initSelectionAndClipboard({
+  getStageEl, getTool, getObjects, getSelectedIds, setSelectedIds,
+  cloneObject, addObjects, removeObjects, commitHistory, onClipboardNotice=toast
+}){
+  let internalClipboard=null,pasteCount=0;
+  const notice=message=>{if(typeof onClipboardNotice==="function")onClipboardNotice(message);};
+  const selectedObjects=()=>{const ids=getSelectedIds();return getObjects().filter(o=>ids.includes(o.id));};
+  const writeSystemClipboard=()=>{
+    try{
+      const payload=JSON.stringify({kind:"KreativeStudioClipboard",version:1,objects:internalClipboard});
+      if(navigator.clipboard?.writeText)navigator.clipboard.writeText(payload).catch(()=>{});
+    }catch(_){}
+  };
+  function pasteClipboard(){
+    if(!internalClipboard?.length)return false;
+    const offset=20*(++pasteCount);
+    const created=internalClipboard.map(raw=>cloneObject(raw,{dx:offset,dy:offset}));
+    if(!created.length)return false;
+    commitHistory();addObjects(created);setSelectedIds(created.map(o=>o.id));
+    notice(created.length===1?"Objekt eingefügt.":`${created.length} Objekte eingefügt.`);
+    return true;
+  }
+  const onKeyDown=e=>{
+    if(!getStageEl())return;
+    const activeTool=getTool();
+    const mod=e.metaKey||e.ctrlKey,k=e.key.toLowerCase(),textTarget=__isTextEntryTarget(e.target);
+    if(!mod||textTarget||!["a","c","v","x"].includes(k))return;
+    void activeTool;
+    e.preventDefault();
+    if(k==="a"){
+      const ids=getObjects().filter(o=>o.visible!==false&&!o.locked).map(o=>o.id);
+      setSelectedIds(ids);return;
+    }
+    if(k==="c"){
+      const selected=selectedObjects();
+      if(!selected.length){internalClipboard=null;pasteCount=0;return;}
+      internalClipboard=selected.map(o=>clone(o));pasteCount=0;writeSystemClipboard();
+      notice(selected.length===1?"Objekt kopiert.":`${selected.length} Objekte kopiert.`);return;
+    }
+    if(k==="x"){
+      const selected=selectedObjects();if(!selected.length)return;
+      internalClipboard=selected.map(o=>clone(o));pasteCount=0;commitHistory();
+      removeObjects(selected.map(o=>o.id));setSelectedIds([]);writeSystemClipboard();
+      notice(selected.length===1?"Objekt ausgeschnitten.":`${selected.length} Objekte ausgeschnitten.`);return;
+    }
+    if(k==="v"){pasteClipboard();}
+  };
+  document.addEventListener("keydown",onKeyDown);
+  return {destroy(){document.removeEventListener("keydown",onKeyDown);internalClipboard=null;pasteCount=0;}};
+}
+const __selectionClipboardController=initSelectionAndClipboard({
+  getStageEl:()=>canvas,
+  getTool:()=>state.tool,
+  getObjects:()=>state.objects,
+  getSelectedIds:()=>state.selectedIds?.length?state.selectedIds:(state.selected?[state.selected]:[]),
+  setSelectedIds(ids){state.selectedIds=[...ids];state.selected=state.selectedIds.at(-1)||null;render();renderLayers();showProperties();},
+  cloneObject,
+  addObjects(objects){state.objects.push(...objects);render();renderLayers();showProperties();scheduleSave();},
+  removeObjects(ids){const remove=new Set(ids);state.objects=state.objects.filter(o=>!remove.has(o.id));},
+  commitHistory:pushHistory,
+  onClipboardNotice:toast
+});
+
+const __originalSaveProject=saveProject;
+saveProject=function(){
+  commitCurrentPage();
+  const data={version:2,name:$("project-name").value,page:state.page,pages:state.pages,pageIndex:state.pageIndex,objects:state.objects,
+    history:state.history,future:state.future};
+  download(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}),(data.name||"kreativestudio")+".kreativestudio");
+  markSaved();
+};
+$("save-btn").onclick=()=>{
+  commitCurrentPage();
+  const data={version:2,name:$("project-name").value,page:state.page,pages:state.pages,pageIndex:state.pageIndex,objects:state.objects,history:state.history,future:state.future};
+  try{localStorage.setItem("kreativestudio-project",JSON.stringify(data));markSaved();toast("Projekt lokal gespeichert.");}
+  catch(err){toast("Lokaler Speicher ist voll. Bitte Projektdatei herunterladen.");}
+  saveProject();
+};
+
+/* Zentrale, transparente Format-Matrix.
+   importMode/exportMode: native | converted | fallback-only */
+const FORMAT_SUPPORT = Object.freeze({
+  eps:{category:"vector",importMode:"fallback-only",exportMode:"fallback-only",importNote:"EPS benötigt einen spezialisierten PostScript-Konverter.",exportNote:"EPS-Export benötigt einen externen Vektor-/PostScript-Konverter."},
+  svg:{category:"vector",importMode:"native",exportMode:"native",importNote:"Bereinigter SVG-Import als Rasterobjekt.",exportNote:"SVG-Vektorexport verfügbar."},
+  cdr:{category:"vector",importMode:"fallback-only",exportMode:"fallback-only",importNote:"CorelDRAW-Datei benötigt CorelDRAW oder einen Konverter.",exportNote:"CDR-Export benötigt CorelDRAW oder einen Konverter."},
+  wmf:{category:"vector",importMode:"fallback-only",exportMode:"fallback-only",importNote:"WMF benötigt einen Metafile-Konverter.",exportNote:"WMF-Export benötigt einen Metafile-Konverter."},
+  emf:{category:"vector",importMode:"fallback-only",exportMode:"fallback-only",importNote:"EMF benötigt einen Metafile-Konverter.",exportNote:"EMF-Export benötigt einen Metafile-Konverter."},
+  jpg:{category:"raster",importMode:"native",exportMode:"native"},jpeg:{category:"raster",importMode:"native",exportMode:"native"},
+  png:{category:"raster",importMode:"native",exportMode:"native"},gif:{category:"raster",importMode:"native",exportMode:"fallback-only",exportNote:"GIF-Export benötigt einen GIF-Encoder; Import ist nativ."},
+  webp:{category:"raster",importMode:"native",exportMode:"native"},
+  tif:{category:"raster",importMode:"fallback-only",exportMode:"fallback-only",importNote:"TIFF benötigt einen TIFF-Decoder.",exportNote:"TIFF-Export benötigt einen TIFF-Encoder."},
+  tiff:{category:"raster",importMode:"fallback-only",exportMode:"fallback-only",importNote:"TIFF benötigt einen TIFF-Decoder.",exportNote:"TIFF-Export benötigt einen TIFF-Encoder."},
+  bmp:{category:"raster",importMode:"converted",exportMode:"fallback-only",importNote:"Importversuch über Browser-Bilddecoder; abhängig vom Browser.",exportNote:"BMP-Export benötigt einen Encoder."},
+  ico:{category:"raster",importMode:"converted",exportMode:"fallback-only",importNote:"Importversuch über Browser-Bilddecoder; abhängig vom Browser.",exportNote:"ICO-Export benötigt einen Icon-Encoder."},
+  avif:{category:"raster",importMode:"converted",exportMode:"fallback-only",importNote:"Importversuch über Browser-Bilddecoder; abhängig von Browser/Codec.",exportNote:"AVIF-Export benötigt einen unterstützten Encoder."},
+  heic:{category:"raster",importMode:"converted",exportMode:"fallback-only",importNote:"Importversuch über Browser-Bilddecoder; HEIC wird häufig nicht unterstützt.",exportNote:"HEIC-Export benötigt einen HEIF-Encoder."},
+  heif:{category:"raster",importMode:"converted",exportMode:"fallback-only",importNote:"Importversuch über Browser-Bilddecoder; HEIF wird häufig nicht unterstützt.",exportNote:"HEIF-Export benötigt einen HEIF-Encoder."},
+  tga:{category:"raster",importMode:"fallback-only",exportMode:"fallback-only",importNote:"TGA benötigt einen spezialisierten Bilddecoder.",exportNote:"TGA-Export benötigt einen Encoder."},
+  pcx:{category:"raster",importMode:"fallback-only",exportMode:"fallback-only",importNote:"PCX benötigt einen spezialisierten Bilddecoder.",exportNote:"PCX-Export benötigt einen Encoder."},
+  jp2:{category:"raster",importMode:"fallback-only",exportMode:"fallback-only",importNote:"JPEG 2000 benötigt einen passenden Codec.",exportNote:"JPEG 2000-Export benötigt einen passenden Codec."},
+  j2k:{category:"raster",importMode:"fallback-only",exportMode:"fallback-only",importNote:"JPEG 2000 benötigt einen passenden Codec.",exportNote:"JPEG 2000-Export benötigt einen passenden Codec."},
+  dng:{category:"raw",importMode:"fallback-only",exportMode:"fallback-only",importNote:"RAW-Entwicklung benötigt einen Kamera-RAW-Konverter.",exportNote:"RAW-Export ist kein Browser-Workflow."},
+  cr2:{category:"raw",importMode:"fallback-only",exportMode:"fallback-only",importNote:"Canon-RAW benötigt einen Kamera-RAW-Konverter.",exportNote:"RAW-Export ist kein Browser-Workflow."},
+  cr3:{category:"raw",importMode:"fallback-only",exportMode:"fallback-only",importNote:"Canon-RAW benötigt einen Kamera-RAW-Konverter.",exportNote:"RAW-Export ist kein Browser-Workflow."},
+  nef:{category:"raw",importMode:"fallback-only",exportMode:"fallback-only",importNote:"Nikon-RAW benötigt einen Kamera-RAW-Konverter.",exportNote:"RAW-Export ist kein Browser-Workflow."},
+  arw:{category:"raw",importMode:"fallback-only",exportMode:"fallback-only",importNote:"Sony-RAW benötigt einen Kamera-RAW-Konverter.",exportNote:"RAW-Export ist kein Browser-Workflow."},
+  orf:{category:"raw",importMode:"fallback-only",exportMode:"fallback-only",importNote:"Olympus-RAW benötigt einen Kamera-RAW-Konverter.",exportNote:"RAW-Export ist kein Browser-Workflow."},
+  rw2:{category:"raw",importMode:"fallback-only",exportMode:"fallback-only",importNote:"Panasonic-RAW benötigt einen Kamera-RAW-Konverter.",exportNote:"RAW-Export ist kein Browser-Workflow."},
+  raf:{category:"raw",importMode:"fallback-only",exportMode:"fallback-only",importNote:"Fujifilm-RAW benötigt einen Kamera-RAW-Konverter.",exportNote:"RAW-Export ist kein Browser-Workflow."},
+  ppt:{category:"presentation",importMode:"fallback-only",exportMode:"fallback-only",importNote:"PPT benötigt PowerPoint-/LibreOffice-Konvertierung.",exportNote:"PPT-Export benötigt eine Präsentations-Engine."},
+  pptx:{category:"presentation",importMode:"fallback-only",exportMode:"fallback-only",importNote:"PPTX benötigt eine Folien-Engine; bitte als PDF exportieren.",exportNote:"PPTX-Export benötigt eine Präsentations-Engine."},
+  key:{category:"presentation",importMode:"fallback-only",exportMode:"fallback-only",importNote:"KEY benötigt Apple Keynote oder eine Konvertierung.",exportNote:"KEY-Export benötigt Apple Keynote."},
+  odp:{category:"presentation",importMode:"fallback-only",exportMode:"fallback-only",importNote:"ODP benötigt eine Präsentations-Engine.",exportNote:"ODP-Export benötigt eine Präsentations-Engine."},
+  doc:{category:"document",importMode:"fallback-only",exportMode:"fallback-only",importNote:"DOC benötigt eine Office-/LibreOffice-Konvertierung.",exportNote:"DOC-Export benötigt eine Textverarbeitungs-Engine."},
+  docx:{category:"document",importMode:"converted",exportMode:"fallback-only",importNote:"Textextraktion möglich; Formatierung/Medien gehen teilweise verloren.",exportNote:"DOCX-Export benötigt eine Dokument-Engine."},
+  rtf:{category:"document",importMode:"converted",exportMode:"converted",importNote:"Einfache Textextraktion; Formatierung wird reduziert.",exportNote:"RTF-Export enthält Text, keine vollständige Layoutübernahme."},
+  txt:{category:"document",importMode:"native",exportMode:"native"},
+  pdf:{category:"document",importMode:"converted",exportMode:"converted",importNote:"PDF-Seiten werden als Rasterbilder importiert.",exportNote:"PDF-Ausgabe über den Browser-Druckdialog."}
+});
+window.KS_FORMAT_SUPPORT = FORMAT_SUPPORT;
+
+/* Zentraler Dateiimport. Nicht unterstützte Strukturen werden ausdrücklich gemeldet. */
+const __fileInput=document.createElement("input");
+__fileInput.type="file";__fileInput.multiple=true;
+__fileInput.accept=".eps,.svg,.cdr,.wmf,.emf,.jpg,.jpeg,.png,.tif,.tiff,.gif,.webp,.bmp,.heic,.heif,.tga,.pcx,.ico,.avif,.jp2,.j2k,.dng,.cr2,.cr3,.nef,.arw,.orf,.rw2,.raf,.ppt,.pptx,.key,.odp,.doc,.docx,.rtf,.txt,.pdf";
+__fileInput.hidden=true;document.body.append(__fileInput);
+function __loadScript(url){return new Promise((resolve,reject)=>{const s=document.createElement("script");s.src=url;s.onload=resolve;s.onerror=reject;document.head.append(s);});}
+function __addImportedText(text,name){
+  const lines=String(text||"").replace(/\r/g,"").split("\n");
+  const block=lines.slice(0,120).join("\n");
+  addObject({type:"text",name:name||"Importierter Text",x:55,y:55,w:Math.min(state.page.w-110,620),h:Math.max(50,lines.length*30),text:block,fontSize:22,fill:"#0f172a",color:"#0f172a",strokeWidth:0});
+}
+async function __importConvertedRaster(file){
+  if(typeof createImageBitmap!=="function")throw Error("Dieser Browser kann das Bildformat nicht direkt dekodieren.");
+  let bitmap;
+  try{bitmap=await createImageBitmap(file);}catch{throw Error("Browser unterstützt den benötigten Bild-Codec nicht. Bitte als PNG oder JPEG konvertieren.");}
+  try{
+    if(!bitmap.width||!bitmap.height||bitmap.width>12000||bitmap.height>12000)throw Error("Ungültige oder zu große Bildabmessungen.");
+    const c=document.createElement("canvas");c.width=bitmap.width;c.height=bitmap.height;
+    const cctx=c.getContext("2d");if(!cctx)throw Error("Canvas-Kontext nicht verfügbar.");
+    cctx.drawImage(bitmap,0,0);
+    const src=c.toDataURL("image/png");
+    const maxW=canvas.width*.65,maxH=canvas.height*.65,scale=Math.min(maxW/c.width,maxH/c.height,1);
+    addObject({type:"image",name:String(file.name).slice(0,160),x:(canvas.width-c.width*scale)/2,y:(canvas.height-c.height*scale)/2,w:c.width*scale,h:c.height*scale,src,fill:"transparent",strokeWidth:0});
+    toast(`${file.name}: als PNG-Vorschau importiert; Originalformat wird nicht beibehalten.`);
+  }finally{bitmap.close?.();}
+}
+async function __importFile(file){
+  if(!file||file.size>25*1024*1024)throw Error("Datei fehlt oder überschreitet 25 MB");
+  const ext=file.name.split(".").pop().toLowerCase();
+  const format=FORMAT_SUPPORT[ext];
+  if(!format){toast(`${file.name}: Dateiendung .${ext} ist nicht in der Format-Matrix hinterlegt.`);return;}
+  if(format.importMode==="fallback-only"){
+    const detail=format.importNote||"Für dieses Format ist ein externer Konverter erforderlich.";
+    toast(`${file.name} – Fallback: ${detail}`);
+    return;
+  }
+  if(["png","jpg","jpeg","webp","gif"].includes(ext)){handleImage(file);return;}
+  if(format.importMode==="converted"&&["bmp","ico","avif","heic","heif"].includes(ext)){await __importConvertedRaster(file);return;}
+  if(ext==="svg"){
+    if(file.size>5*1024*1024)throw Error("SVG-Datei zu groß (Maximum: 5 MB)");
+    const raw=await file.text();
+    const parsed=new DOMParser().parseFromString(raw,"image/svg+xml");
+    if(parsed.querySelector("parsererror")||parsed.documentElement.localName!=="svg")throw Error("Ungültige SVG-Datei");
+    parsed.querySelectorAll("script,style,link,foreignObject,iframe,object,embed,audio,video,animate,animateTransform,animateMotion,set").forEach(n=>n.remove());
+    parsed.querySelectorAll("*").forEach(el=>[...el.attributes].forEach(a=>{
+      const n=a.name.toLowerCase(),v=a.value.trim();
+      if(n.startsWith("on")||n==="xml:base"||((n==="href"||n.endsWith(":href"))&&!v.startsWith("#"))||/url\s*\(/i.test(v))el.removeAttribute(a.name);
+    }));
+    const safe=new XMLSerializer().serializeToString(parsed.documentElement);
+    const blob=new Blob([safe],{type:"image/svg+xml"});handleImage(new File([blob],file.name,{type:"image/svg+xml"}),true);
+    toast("SVG bereinigt importiert. Einzelne SVG-Pfade sind nicht separat editierbar.");return;
+  }
+  if(ext==="txt"||ext==="rtf"){
+    let t=await file.text();if(ext==="rtf")t=t.replace(/\\par[d]?/g,"\n").replace(/\\'[0-9a-f]{2}/gi,"").replace(/\\[a-z]+-?\d* ?/gi,"").replace(/[{}]/g,"");
+    __addImportedText(t,file.name);return;
+  }
+  if(ext==="pdf"){
+    try{
+      if(!window.pdfjsLib)await __loadScript("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js");
+      pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;
+      for(let n=1;n<=Math.min(pdf.numPages,30);n++){
+        const page=await pdf.getPage(n),vp=page.getViewport({scale:1.35}),c=document.createElement("canvas");c.width=vp.width;c.height=vp.height;
+        await page.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;
+        const src=c.toDataURL("image/png");const im=new Image();im.src=src;await im.decode();
+        const scale=Math.min((state.page.w-80)/im.width,(state.page.h-80)/im.height,1);
+        addObject({type:"image",name:`PDF Seite ${n}`,x:40,y:40,w:im.width*scale,h:im.height*scale,src,fill:"transparent",strokeWidth:0});
+        if(n<pdf.numPages){commitCurrentPage();const pg={...clone(state.page),objects:[]};state.pages.push(pg);state.pageIndex=state.pages.length-1;state.objects=[];}
+      }
+      toast(`PDF importiert: ${pdf.numPages} Seite(n), maximal 30. Seiteninhalt liegt als Bild vor.`);
+    }catch(err){toast("PDF-Import nicht möglich: "+err.message);}
+    return;
+  }
+  if(ext==="docx"){
+    try{
+      if(!window.mammoth)await __loadScript("https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js");
+      const result=await mammoth.extractRawText({arrayBuffer:await file.arrayBuffer()});
+      __addImportedText(result.value,file.name);
+      toast("DOCX-Text importiert. Komplexe Formatierung, Tabellen und eingebettete Medien werden nicht vollständig übernommen.");
+    }catch(err){toast("DOCX-Import nicht möglich: "+err.message);}
+    return;
+  }
+  if(ext==="pptx"){toast("PPTX wird derzeit nicht strukturerhaltend importiert. Bitte Folien zunächst als PDF exportieren; diese werden seitenweise als Bild importiert.");return;}
+  toast(`${file.name}: Für dieses Format ist kein nativer Browser-Import verfügbar.`);
+}
+__fileInput.addEventListener("change",async e=>{for(const f of e.target.files){try{await __importFile(f);}catch(err){toast(`${f.name}: ${err.message}`);}}e.target.value="";});
+document.addEventListener("dragover",e=>{if(e.dataTransfer?.types?.includes("Files"))e.preventDefault();});
+document.addEventListener("drop",e=>{
+  if(!e.dataTransfer?.files?.length)return;
+  if(e.target.closest("#canvas-area")){e.preventDefault();for(const f of e.dataTransfer.files)__importFile(f);}
+});
+const __importButton=document.createElement("button");
+__importButton.type="button";__importButton.textContent="Importieren";
+__importButton.className="button-like";__importButton.title="Dateien importieren – unterstützte und eingeschränkt unterstützte Formate";
+__importButton.addEventListener("click",()=>__fileInput.click());
+document.querySelector(".context-actions")?.append(__importButton);
+
+/* Persistiert auch den Verlauf, damit Undo/Redo nach erneutem Öffnen erhalten bleibt. */
+scheduleSave = function(){
+  $("save-status").textContent="Änderungen…";
+  clearTimeout(state.saveTimer);
+  state.saveTimer=setTimeout(()=>{
+    commitCurrentPage();
+    const payload={version:2,name:$("project-name").value,page:state.page,pages:state.pages,pageIndex:state.pageIndex,objects:state.objects,history:state.history,future:state.future};
+    try{localStorage.setItem("kreativestudio-project",JSON.stringify(payload));markSaved();}
+    catch(err){$("save-status").textContent="Speicher voll – Projekt herunterladen";}
+  },650);
+};
+function validateProjectData(d){
+  const allowedTypes=new Set(["rect","ellipse","line","text","pen","path","image","comment"]);
+  const validColorValue=value=>typeof value==="string"&&(/^(#[0-9a-f]{6}|transparent)$/i.test(value));
+  if(!d||typeof d!=="object"||!d.page||!Array.isArray(d.objects))throw new Error("Ungültige Projektstruktur");
+  const validPage=p=>p&&Number.isFinite(p.w)&&Number.isFinite(p.h)&&p.w>=64&&p.h>=64&&p.w<=6000&&p.h<=6000&&validColorValue(p.bg);
+  if(!validPage(d.page))throw new Error("Ungültige Seitengröße");
+  if(d.objects.length>5000)throw new Error("Zu viele Objekte (Maximum: 5.000)");
+  const checkObjects=arr=>arr.map(o=>{
+    if(!o||typeof o!=="object"||!allowedTypes.has(o.type))throw new Error("Unbekannter Objekttyp in Projektdatei");
+    const clean={...o};
+    for(const k of ["x","y","w","h","x1","y1","x2","y2","rotation","strokeWidth","fontSize","opacity"]){if(clean[k]!==undefined&&(!Number.isFinite(Number(clean[k]))||Math.abs(Number(clean[k]))>100000))throw new Error("Ungültige Objektkoordinaten");}
+    const required=o.type==="line"?["x1","y1","x2","y2"]:["x","y","w","h"];
+    if(required.some(key=>!Number.isFinite(Number(clean[key]))))throw new Error("Objekt enthält unvollständige Koordinaten");
+    if(["fill","stroke","color"].some(key=>clean[key]!==undefined&&!validColorValue(clean[key])))throw new Error("Ungültige Objektfarbe");
+    if(o.type==="path"||o.type==="pen"){
+      if(!Array.isArray(clean.points)||clean.points.length===0||clean.points.length>50000)throw new Error("Ungültiger oder zu großer Pfad");
+      clean.points=clean.points.map(point=>{
+        if(!point||!Number.isFinite(Number(point.x))||!Number.isFinite(Number(point.y))||Math.abs(Number(point.x))>100000||Math.abs(Number(point.y))>100000)throw new Error("Ungültiger Pfadpunkt");
+        return{x:Number(point.x),y:Number(point.y)};
+      });
+    }
+    if(clean.type==="image"){
+      if(typeof clean.src!=="string"||!/^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(clean.src))throw new Error("Bildobjekt enthält keine unterstützte lokale Bilddatei");
+      if(clean.src.length>18_000_000)throw new Error("Ein eingebettetes Bild überschreitet die zulässige Größe");
+    }
+    if(clean.type==="text")clean.text=String(clean.text??"").slice(0,100000);
+    clean.name=String(clean.name??clean.type).slice(0,160);
+    clean.id=String(clean.id??uid()).slice(0,80);
+    return clean;
+  });
+  const pages=Array.isArray(d.pages)&&d.pages.length?d.pages:[{...d.page,objects:d.objects}];
+  if(pages.length>100)throw new Error("Zu viele Seiten (Maximum: 100)");
+  pages.forEach(pg=>{if(!validPage(pg)||!Array.isArray(pg.objects)||pg.objects.length>5000)throw new Error("Ungültige Seite oder zu viele Objekte in Projektdatei");});
+  return {page:d.page,pages:pages.map(pg=>({...pg,objects:checkObjects(pg.objects)})),pageIndex:Math.max(0,Math.min(Number(d.pageIndex)||0,pages.length-1)),objects:checkObjects(d.objects),name:String(d.name||"KreativeStudio-Projekt").slice(0,160),history:Array.isArray(d.history)?d.history.slice(-80):[],future:Array.isArray(d.future)?d.future.slice(-80):[]};
+}
+$("project-upload").onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  if(f.size>30*1024*1024){toast("Projektdatei zu groß (Maximum: 30 MB).");e.target.value="";return;}
+  const r=new FileReader();
+  r.onload=()=>{try{
+    const d=validateProjectData(JSON.parse(r.result));
+    state.page=clone(d.page);state.pages=clone(d.pages);state.pageIndex=d.pageIndex;state.objects=clone(d.objects);
+    state.history=d.history;state.future=d.future;state.selected=null;state.selectedIds=[];
+    $("project-name").value=d.name||f.name;imageCache.clear();resizeCanvas();render();renderLayers();showProperties();updateUndoButtons();scheduleSave();toast("Geprüftes Projekt geöffnet.");
+  }catch(err){toast("Projektdatei abgelehnt: "+err.message);}};
+  r.onerror=()=>toast("Projektdatei konnte nicht gelesen werden.");r.readAsText(f);e.target.value="";
+};
+
+/* Bild-/Objektattribute, die in der Ausgangsoberfläche noch fehlten */
+const __propBox=$("object-properties");
+const __opacityLabel=document.createElement("label");__opacityLabel.textContent="Deckkraft";
+const __opacity=document.createElement("input");__opacity.type="range";__opacity.min="0";__opacity.max="100";__opacity.value="100";__opacity.id="prop-opacity";
+__opacityLabel.append(__opacity);__propBox.append(__opacityLabel);
+const __ratioLabel=document.createElement("label");__ratioLabel.style.display="flex";__ratioLabel.style.alignItems="center";__ratioLabel.style.gap="8px";
+const __ratio=document.createElement("input");__ratio.type="checkbox";__ratio.id="ratio-lock";__ratioLabel.append(__ratio,document.createTextNode("Seitenverhältnis sperren"));__propBox.append(__ratioLabel);
+const __replace=document.createElement("button");__replace.type="button";__replace.className="button-like";__replace.textContent="Bild ersetzen";__replace.id="replace-image";__propBox.append(__replace);
+__replace.addEventListener("click",()=>{
+  const o=getSelected();
+  if(o?.type!=="image")return;
+  const input=document.createElement("input");
+  input.type="file";input.accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,.ico,.avif,.heic,.heif,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif";
+  input.onchange=()=>{
+    const file=input.files?.[0];
+    if(!file)return;
+    if(file.size>20*1024*1024){toast("Bild zu groß (Maximum: 20 MB).");return;}
+    if(!["image/png","image/jpeg","image/webp","image/gif"].includes(file.type)){toast("Bitte eine PNG-, JPEG-, WebP- oder GIF-Datei auswählen.");return;}
+    const reader=new FileReader();
+    reader.onerror=()=>toast("Bilddatei konnte nicht gelesen werden.");
+    reader.onload=()=>{
+      const image=new Image();
+      image.onerror=()=>toast("Datei ist kein unterstütztes, lesbares Bild.");
+      image.onload=()=>{
+        if(!image.naturalWidth||!image.naturalHeight||image.naturalWidth>12000||image.naturalHeight>12000){toast("Ungültige oder zu große Bildabmessungen.");return;}
+        pushHistory();o.src=reader.result;imageCache.delete(o.id);render();scheduleSave();
+      };
+      image.src=reader.result;
+    };
+    reader.readAsDataURL(file);
+  };
+  input.click();
+});
+__opacity.addEventListener("pointerdown",()=>{if(getSelected())pushHistory();});
+__opacity.addEventListener("input",()=>{const o=getSelected();if(o){o.opacity=Number(__opacity.value)/100;render();}});
+__opacity.addEventListener("change",()=>{const o=getSelected();if(o){scheduleSave();}});
+const __oldShowProperties=showProperties;
+showProperties=function(renderFields=true){
+  __oldShowProperties(renderFields);
+  const o=getSelected();__replace.classList.toggle("hidden",o?.type!=="image");
+  if(o&&renderFields){__opacity.value=Math.round((o.opacity??1)*100);__ratio.checked=!!o.lockAspectRatio;}
+};
+__ratio.addEventListener("change",()=>{const o=getSelected();if(o){pushHistory();o.lockAspectRatio=__ratio.checked;scheduleSave();}});
