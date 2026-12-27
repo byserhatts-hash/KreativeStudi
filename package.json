@@ -10,3 +10,15 @@
     "test": "npm run check:syntax && npm run check:static"
   }
 }
+{
+  "name": "kreativestudio-professional",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lokale browserbasierte Kreativ- und Dokumentanwendung",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "check:syntax": "node --check app.js",
+    "check:static": "node static-check.js",
+    "test": "npm run check:syntax && npm run check:static"
+  }
+}
