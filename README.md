@@ -41,3 +41,16 @@ Dies ist keine vollständige professionelle Desktop-Publishing- oder Office-Suit
 Prüfungen
 
 Projektprüfungen mit npm test ausführen. Weitere Hinweise: TESTBERICHT.md, SECURITY.md und INSTALLATION-MACOS.md. Browserkompatibilität darf nicht aus statischen Prüfungen abgeleitet werden; nicht tatsächlich ausgeführte Tests sind ausdrücklich als offen markiert.
+
+# KreativeStudio – Professional Universal Creative Design & Document Suite
+KreativeStudio ist eine lokale, browserbasierte Kreativanwendung. Das Projekt wurde aus dem bereitgestellten AgentenStudio-Universal-Editor weiterentwickelt. Vorhandene Zeichenflächen-, Objekt-, Ebenen-, Seiten-, Import- und Exportfunktionen wurden als Basis beibehalten.
+## Start
+Im Repository-Checkout startet `npm start` den lokalen Server:
+```bash
+npm start
+```
+Für das Distributions-ZIP den enthaltenen Ordner `KreativeStudio` entpacken und darin den Python-Server starten:
+```bash
+cd ~/Downloads/KreativeStudio-Professional/KreativeStudio
+python3 -m http.server 8000
+```
